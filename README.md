@@ -13,9 +13,19 @@ Receiver firmware by Dominika SQ5NO for the Deepelec DP-666 and compatible ESP32
 - Searchable EiBi and Aoki schedules, Wi-Fi profiles, NTP/RDS clock, browser control, XDR-GTK and FM-DX Webserver support.
 - Touch or physical controls, on-radio help and four display themes — Dark, Light, AMOLED and Trans.
 
-## Screenshots
+## Radio display
 
-Web panel with sample data. Select an image for full size.
+These 320 × 240 previews use the firmware’s display code and fonts with sample data.
+
+| FM reception and RadioText | FT8 spots · AMOLED theme |
+| --- | --- |
+| ![FM receiver tuned to 98.70000 MHz with PI and RadioText](docs/screens/dp666-fm.png) | ![FT8 messages with signal levels, timing and countries](docs/screens/dp666-ft8.png) |
+| **RF spectrum** | **Hardware settings · Trans theme** |
+| ![FM spectrum with the cursor at 98.7 MHz](docs/screens/dp666-spectrum.png) | ![Display, encoder, button and squelch settings](docs/screens/dp666-hardware.png) |
+
+## Web panel
+
+Sample data. Select an image for full size.
 
 | Sign in | Receiver |
 | --- | --- |
