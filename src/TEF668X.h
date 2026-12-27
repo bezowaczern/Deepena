@@ -661,7 +661,7 @@ typedef struct _rds_ {
   bool hasRDSplus;
   bool filter;
   bool pierrors;
-  bool ctupdate = true;
+  uint32_t ctReceived=0;
   bool sortaf;
   bool rtbuffer = true;
   bool afreg;
@@ -708,7 +708,7 @@ typedef struct _eon_ {
   bool ptyset;
 } eon_;
 
-enum { DEMOD_AM, DEMOD_USB, DEMOD_LSB, DEMOD_NFM, DEMOD_CW, DEMOD_RTTY, DEMOD_SAM, DEMOD_WFM, DEMOD_PSK };   // Stored in the EEPROM, so new ones go at the end
+#include "radio_types.h"
 #define FM_OWN 5                                                                                // Own FM filters under 56 kHz, see setFMBandw()
 #define AM_FILTERS 14                                                                           // Widths of the AM filter, see setAMFilter()
 #define RTTY_CENTER 1000                                                                        // Hz, the middle of the two tones of RTTY
@@ -764,6 +764,7 @@ class TEF6686 {
     void followCarrier();                                                                       // SAM: the frequency of the carrier, from updateLevel()
     bool hasToneFilter();                                                                       // The patch filters the tone of CW
     bool hasSAM();                                                                              // V205 and V102
+    uint16_t ssbAudioCell();
     uint16_t toneCell();                                                                        // Where the filter keeps the tone
     void setHighCutLevel(uint16_t limit);
     void setHighCutOffset(uint8_t start);
@@ -778,7 +779,7 @@ class TEF6686 {
     void setStereoLevel(uint8_t start);
     void setUnMute();
     void setVolume(int8_t volume);
-    void updateLevel();                                                                         // Keeps the noise down in AM and SSB, call it from the loop
+    void updateLevel(bool enabled,bool monitorOnly);                                                                         // Keeps the noise down in AM and SSB, call it from the loop
     void tone(uint16_t time, int16_t amplitude, uint16_t frequency);
     void toneStart(int16_t amplitude, uint16_t frequency);
     void toneStop();
@@ -808,7 +809,7 @@ class TEF6686 {
     int rttyShift = 170;                                                                        // Hz between mark and space
     byte samSide = 0;                                                                           // SAM: 0 both sidebands, 1 upper, 2 lower
     int samOffset = 1300;                                                                       // Hz from the carrier to the middle of the filter with one sideband
-    bool nr = false;                                                                            // Noise reduction
+    uint8_t nr = 0;                                                                            // Noise reduction
     bool amOnly = false;                                                                        // LW and MW: demodLM counts, demod is the mode of SW
     byte demodLM = DEMOD_AM;                                                                    // LW and MW: AM or SAM
     bool mirrored = false;                                                                      // The spectrum is upside down at the detector, set by SetFreqFine
@@ -882,6 +883,7 @@ class TEF6686 {
     uint8_t doublecounter;
     uint16_t doubletestfreq;
     time_t lastrdstime;
-    int32_t lasttimeoffset;
+    uint32_t lastCtMs;
+    uint16_t lastCtPI;
 };
 #endif

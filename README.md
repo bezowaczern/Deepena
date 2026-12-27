@@ -1,44 +1,50 @@
-[![contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat)](https://github.com/PE5PVB/TEF6686_ESP32#contributing)
-[![License](https://img.shields.io/badge/license%20-%20GNU_GPLv3-GPLv3?color=blue)](https://github.com/PE5PVB/TEF6686_ESP32/blob/main/LICENSE)
+# Deepena 1.0.0
 
-# Note:
-The version in the repository is an ongoing development. It could and will contain bugs. To make sure you use the latest fully tested firmware, check the releases!
+Receiver firmware by Dominika SQ5NO for the Deepelec DP-666 and compatible ESP32 + TEF6686 radios. Based on [PE5PVB v3.0.0](https://github.com/PE5PVB/TEF6686_ESP32). English is the default. Polish is available on the radio and in the web panel.
 
+[Download a release](https://github.com/bezowaczern/Deepena/releases) · [Polska instrukcja](docs/Deepena.md) · [GPLv3](LICENSE)
 
+## Features
 
-# TEF6686_ESP32
-Advanced Tuner software for NXP TEF668x tuners with ESP32 board\
-More information: https://www.pe5pvb.nl/tef6686/
+- LW, MW, HF, FM/OIRT, air band and 2 m reception, depending on receiver hardware.
+- AM, SAM, SSB, CW, NFM and WFM. On V102/V205, NFM filters cover 3, 4, 6, 8, 10, 12.5 and 15 kHz. SAM shares all 14 AM widths.
+- CW, PSK31, RTTY, FT8, FT4 and FT2 decoding, DXCC, grid distance and bearing, spot map and optional PSK Reporter.
+- Two VFOs, 99 memories, RF spectrum, noise reduction, adjustable squelch and RDS statistics with AF and MPX.
+- Searchable EiBi and Aoki schedules, Wi-Fi profiles, NTP/RDS clock, browser control, XDR-GTK and FM-DX Webserver support.
+- Touch or physical controls, on-radio help and four display themes — Dark, Light, AMOLED and Trans.
 
-## Wiki
-- [About the software & features](https://github.com/PE5PVB/TEF6686_ESP32/wiki)
-- [Getting started](https://github.com/PE5PVB/TEF6686_ESP32/wiki#getting-started)
-- [How to install the software](https://github.com/PE5PVB/TEF6686_ESP32/wiki/Installing-the-software)
-- [How to use memory channels](https://github.com/PE5PVB/TEF6686_ESP32/wiki/How-to-use-memory-channels)
-- [How to use the FM DX scanner](https://github.com/PE5PVB/TEF6686_ESP32/wiki/How-to-use-the-FM-DX-scanner)
-- [Menu options explained](https://github.com/PE5PVB/TEF6686_ESP32/wiki/Menu-options-explained)
+## Screenshots
 
-## Contributing
-We are open for a new ideas in our project. Feel free to share your thoughts in [Discussions](https://github.com/PE5PVB/TEF6686_ESP32/discussions).\
-You can also contribute your own code using [Pull Requests](https://github.com/PE5PVB/TEF6686_ESP32/pulls). We will review it and merge into main branch.
+Web panel with sample data. Select an image for full size.
 
-You are using our software and you found a difficulty? Please create new [issue](https://github.com/PE5PVB/TEF6686_ESP32/issues) and describe your problem.
+| Sign in | Receiver |
+| --- | --- |
+| [![Sign in](docs/screens/login.png)](docs/screens/login.png) | [![Receiver](docs/screens/radio.png)](docs/screens/radio.png) |
+| **RDS** | **Digital signals** |
+| [![RDS](docs/screens/rds.png)](docs/screens/rds.png) | [![FT8](docs/screens/ft8.png)](docs/screens/ft8.png) |
 
-We also would like to invite you to join our Discord community where we share our ideas and help each other with some issues.\
-[<img alt="Join the TEF6686 Discord community!" src="https://i.imgur.com/lI9Tuxf.png" height="120">](https://discord.gg/ZAVNdS74mC)  
+## Flash the firmware
 
-Special thanks to all [contributors](https://github.com/PE5PVB/TEF6686_ESP32/graphs/contributors). You are awesome! ❤️
-## Attaky Radio series
-The firmware also runs on the Attaky Core (ESP32-S3) with the FM/AM radio module. Build the PlatformIO env `attaky`, or uncomment `ATTAKY` in `src/config.h` for the Arduino IDE and follow the notes there. Keys: LEFT / RIGHT tune, UP / DOWN volume, SELECT is the encoder push, L1 is MODE, R1 is BAND (L1 + R1 held locks the keys), the ninth key is BW and POWER switches the screen off and on. The key combinations at power-up work as on the other models, with SELECT as the encoder push. Based on the port by [Attaky](https://github.com/Attaky-Module/TEF6686_ESP32).
+Use the **Deepena-1.0.0.zip** release asset on a classic 4 MB ESP32 with the PE5PVB 3.0.0 DP-666 partition layout. The application must start at `0x10000` and have size `0x3B0000`. These scripts only update the application. They do not migrate older layouts, check partitions or create backups.
 
-## Shortwave schedule
-The station names shown on LW, MW and SW come from the EiBi shortwave schedule by Eike Bierwirth, http://www.eibispace.de/. The tuner downloads the current schedule on request (Download EiBi schedule under AM settings) and stores a compact copy in its flash. EiBi lists are free to use within third-party software; please report mistakes in the schedule to EiBi, not here.
+1. Extract the complete ZIP. Close serial applications and connect the charged radio by USB.
+2. On the DP-666, turn on the main switch, hold **ESP32 BOOT**, press **POWER**, then release **BOOT**.
+3. Install esptool 4 or 5 and run the launcher from the extracted directory.
 
-## License
-This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation; either version 3 of the License, or (at your option) any later version.
+| System | Install | Run |
+| --- | --- | --- |
+| Windows with Python 3 | `py -3 -m pip install "esptool>=4,<6"` | Open `flash.bat` |
+| macOS | `brew install esptool` | `bash flash_mac.sh` |
+| Linux with pipx | `pipx install "esptool>=4,<6"` | `bash flash.sh` |
 
-This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. 
+4. **Selecting the serial port immediately starts flashing at 921600 baud.** Keep USB connected until completion. Restart without holding BOOT.
 
-## If you like this software
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/pe5pvb)
+## First use
 
+Hold **MODE** for the menu. Turn the main dial to highlight an item, press **MODE** to select, **BAND** to go back or **BW** to return home. Choose **Help** for shortcuts. Use **System → Hardware** to set the theme, display orientation, touch, dial direction, button layout and squelch input.
+
+The default SQ input is the menu. Select **POT 35** for an existing analog control on GPIO35 or **A35 B33** only for an existing quadrature encoder wired to those pins. The latter disables touch because GPIO33 is shared. The build uses the pin assignments in [pins.h](src/pins.h).
+
+Under **System → Wi-Fi / WWW**, configure Wi-Fi and read the IP address and PIN. Open the IP address over HTTP on a trusted local network. Return the radio to its home screen to allow remote control.
+
+Build from source with `pio run -e dp666`. Third-party notices are in [docs](docs/) and [src/ftx](src/ftx/).

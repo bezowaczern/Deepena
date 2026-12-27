@@ -1,4 +1,7 @@
 #include <algorithm>
+#include "clock_rules.h"
+#include "voice_nr.h"
+#include "dial.h"
 #include "TEF668X.h"
 #include <Wire.h>
 #include <Arduino.h>
@@ -337,10 +340,15 @@ static uint16_t FadeSpeed() {
   return open ? (uint16_t)-807 : 807;
 }
 
+static int baseCutoff=0, appliedCutoff=0;
+static VoiceNR voiceNoise;
+
 // The air band and SSB need their own patch, and the tuner only takes a patch after a reset. The sketch
 // sends its settings again afterwards.
 static void UsePatch(byte variant, bool fm = false) {
   if (patchVariant == variant && !(fm && patchShared)) return;
+  appliedCutoff=-1;  // The new tuner patch loses the audio settings.
+  voiceNoise.reset();
   if (patchShared && !fm && (patchVariant & PATCH_AIR) == (variant & PATCH_AIR)) {
     Tuner_Patch_Mode(tunerVersion, variant);
     if (!(variant & PATCH_SSB)) devTEF_Radio_Set_Highcut_Min_AM(0, 7000);                         // Was the bandwidth of SSB
@@ -522,11 +530,11 @@ static bool samMode = false;              // SetFreqFine tuned SAM
 void TEF6686::SetFreqAM(uint16_t frequency, bool scan) {
   byte mode = amOnly ? demodLM : demod;
   if (mode == DEMOD_SAM && !hasSAM()) mode = DEMOD_AM;
-  if ((mode == DEMOD_USB || mode == DEMOD_LSB || mode == DEMOD_CW || mode == DEMOD_RTTY || mode == DEMOD_PSK || mode == DEMOD_SAM) && !scan) {
+  if ((mode == DEMOD_USB || mode == DEMOD_LSB || mode == DEMOD_CW || mode == DEMOD_RTTY || mode == DEMOD_PSK || isFTMode(mode) || mode == DEMOD_SAM) && !scan) {
     SetFreqFine(frequency, frequency == stationFine && mode != DEMOD_SAM ? fine : 0);
     return;
   }
-  UsePatch(mode == DEMOD_NFM ? PATCH_NFM : mode == DEMOD_USB || mode == DEMOD_LSB || mode == DEMOD_CW || mode == DEMOD_RTTY || mode == DEMOD_PSK || mode == DEMOD_SAM ? PATCH_SSB : PATCH_NORMAL);
+  UsePatch(mode == DEMOD_NFM ? PATCH_NFM : mode == DEMOD_USB || mode == DEMOD_LSB || mode == DEMOD_CW || mode == DEMOD_RTTY || mode == DEMOD_PSK || isFTMode(mode) || mode == DEMOD_SAM ? PATCH_SSB : PATCH_NORMAL);
   TuneAM(frequency);
 }
 
@@ -535,7 +543,7 @@ static void SetShift(int value) {
   devTEF_Set_Cmd(TEF_AM, Cmd_Tune_To, 7, 5, (uint16_t)(16384 + value));
 }
 
-// SSB: the tuner is set 2 to 3 kHz above (USB) or below (LSB) the station, the detector in the patch
+// SSB: the tuner is set 1 to 2 kHz above (USB) or below (LSB) the station, the detector in the patch
 // shifts the sound back. Steps of 10 or 100 Hz mostly change only that shift. The spectrum is upside down on MW.
 // On the air band the tuner has steps of 5 kHz, and the last shift but one before tuning is what is
 // added to that, in 100 Hz.
@@ -551,6 +559,7 @@ void TEF6686::SetFreqFine(unsigned int frequency, byte hundredths) {
   stationFine = frequency;
   long half = air ? 0 : 500;                                                                    // The patch for LW, MW and SW tunes 0.5 kHz higher
   long station = frequency * 1000L + hundredths * 10;
+  if (isFTMode(mode)) mode = DEMOD_USB;
   if (mode == DEMOD_CW || mode == DEMOD_RTTY || mode == DEMOD_PSK) {                            // Tuned beside the carrier, which then gives a tone
     long tone = mode == DEMOD_CW ? cwPitch : mode == DEMOD_PSK ? PSK_TONE : RTTY_CENTER + rttyShift / 2;   // RTTY shows the mark, the higher one
     bool lower = mode == DEMOD_CW && cwReverse;
@@ -572,8 +581,14 @@ void TEF6686::SetFreqFine(unsigned int frequency, byte hundredths) {
     long side = samSide == 1 ? samOffset : samSide == 2 ? -samOffset : 0;                       // With one sideband the filter is beside the carrier
     tuned = (station + side - half + 500) / 1000 * 1000;
   }
-  if (mode == DEMOD_USB) tuned = (station + 3000 - half) / 1000 * 1000;
-  if (mode == DEMOD_LSB) tuned = (station - 3000 - half + 999) / 1000 * 1000;
+  if (mode == DEMOD_USB) {
+    tuned = (station + 2000 - half) / 1000 * 1000;
+    // The VHF patch accepts a 100 Hz residual. Avoid a 1 kHz sawtooth
+    // in the BFO while tuning 2 m. Do not change decoder tone centres.
+    if(air && demodAIR==DEMOD_USB && frequency>=144000 && frequency<146000)
+      tuned=vhfUsbCentre(station);
+  }
+  if (mode == DEMOD_LSB) tuned = (station - 2000 - half + 999) / 1000 * 1000;
   if (!air) tuned = constrain(tuned, 5000L, FREQ_SW_END * 1000L);
   long shift = tuned + half - station;
   if (tunedAM == 0 && mode != DEMOD_NFM) Tuner_Write_Memory(tunerVersion == 102 ? 0x07F3 : 0x17BF, 0);     // No lowest level for the gain control yet
@@ -679,8 +694,8 @@ void TEF6686::setFMBandw(uint16_t bandwidth) {
 // second. Those two take any filter of the list; 6 and 8 kHz stay in the third and fourth. The filter goes into
 // the set that is not playing and is selected after that. Widths in 0.1 kHz, in the order of the choice (from 1);
 // of each filter the first half, the second is its mirror.
-static const uint16_t amWidths[AM_FILTERS] = {30, 40, 60, 80, 18, 20, 24, 35, 47, 51, 70, 100, 120, 170};
-static const int16_t amTaps[AM_FILTERS][8] = {
+static const uint16_t amWidths[AM_FILTERS+2] = {30, 40, 60, 80, 18, 20, 24, 35, 47, 51, 70, 100, 120, 170, 125, 150};
+static const int16_t amTaps[AM_FILTERS+2][8] = {
   {-31, -93, -63, 346, 1435, 3206, 5154, 6451},               // 3 kHz, stock
   {-64, -268, -516, -378, 751, 3075, 5910, 7890},             // 4 kHz, stock
   {133, 202, -284, -1214, -1179, 1514, 6493, 10600},          // 6 kHz, stock
@@ -694,15 +709,19 @@ static const int16_t amTaps[AM_FILTERS][8] = {
   {370, 881, 451, -1143, -2141, 320, 6211, 11435},            // 7 kHz
   {-91, -533, 175, 1335, -862, -3174, 3856, 15679},           // 10 kHz
   {614, 252, -1105, 790, 1441, -3548, 1068, 16871},           // 12 kHz
-  {1046, -731, 704, -364, -451, 2034, -5372, 19517}           // 17 kHz
+  {1046, -731, 704, -364, -451, 2034, -5372, 19517},          // 17 kHz
+  // Symmetric Hamming-windowed sinc at 20.3 kS/s. Cutoffs of 6792 and
+  // 8039 Hz give -3 dB at +/-6250 and +/-7500 Hz after quantization.
+  {-7,171,-371,-32,1540,-2747,-75,17905},
+  {-21,-86,397,-905,1152,-202,-3538,19586}
 };
 
 uint16_t TEF6686::amFilterWidth(byte choice) {
-  return amWidths[constrain(choice, 1, AM_FILTERS) - 1];
+  return amWidths[constrain(choice, 1, AM_FILTERS+2) - 1];
 }
 
 void TEF6686::setAMFilter(byte choice) {
-  choice = constrain(choice, 1, AM_FILTERS);
+  choice = constrain(choice, 1, AM_FILTERS+2);
   const uint16_t width = amWidths[choice - 1];
   if (width == 60 || width == 80 || (tunerVersion != 205 && tunerVersion != 102)) {
     devTEF_Radio_Set_BandwidthAM(0, constrain(width, 30, 80));
@@ -727,13 +746,28 @@ void TEF6686::setAMBandw(uint16_t bandwidth) {
   setAMFilter(bandwidth <= 3 ? 1 : bandwidth == 4 ? 2 : bandwidth <= 6 ? 3 : 4);
 }
 
-// The 3 kHz filter removes the other sideband and is always needed. What the choices 1 to 4 set is a low
-// pass filter in the sound; without it the sound goes up to about 4 kHz.
+// Instantaneous detector output of the V102 / V205 SSB patch (no FIFO).
+uint16_t TEF6686::ssbAudioCell() { return tunerVersion == 102 ? 0x04FF : 0x0518; }
+
+// Combine IF selectivity and audio highcut. 4 retains the original wide
+// response, 5 is nominal 3 kHz and 6 feeds the five CW decoder channels.
+static void audioCutoff(int hz) {
+  if(appliedCutoff==hz) return;
+  devTEF_Radio_Set_Highcut_Min_AM(hz?1:0,hz?hz:7000);
+  appliedCutoff=hz;
+}
 void TEF6686::setSSBBandw(byte choice) {
   static const uint16_t limit[] = {1350, 1650, 2200};                                           // 6 dB down at 1.5, 2.1 and 2.7 kHz
-  setAMBandw(3);
-  if (choice >= 1 && choice <= 3) devTEF_Radio_Set_Highcut_Min_AM(1, limit[choice - 1]);
-  else devTEF_Radio_Set_Highcut_Min_AM(0, 7000);
+  setAMFilter(choice == 1 || choice == 6 ? 5 : choice == 2 ? 7 : 1);
+  int nextCutoff=choice==5?2450:choice==6?cwPitch+250:choice>=1 && choice<=3?limit[choice-1]:0;
+  if(nextCutoff!=baseCutoff) {
+    baseCutoff=nextCutoff;
+    voiceNoise.reset();
+    appliedCutoff=-1;
+    audioCutoff(baseCutoff);
+  } else {
+    audioCutoff(voiceNoise.reduction?voiceNoise.limit:baseCutoff);
+  }
 }
 
 // The patch for SSB turns the sound back by a step per sample, set here for a tone, and keeps the average of both parts
@@ -873,7 +907,6 @@ void TEF6686::setMono(bool mono) {
 static int8_t volumeSet = 0;
 static float noiseCut = 0;                // How much softer the noise is made in AM, in dB
 static const float NOISE_CUT = 12;
-static const float NR_CUT = 20;                                                                   // With noise reduction on
 
 void TEF6686::setVolume(int8_t volume) {
   volumeSet = volume;
@@ -939,20 +972,39 @@ static void MeasurePhase(const float *turns, byte count) {
 // two reads with the same time in between it changes the same amount with a carrier, and at random with noise.
 // AM: without a carrier the volume goes down. SSB has no carrier, there the gain control in the patch gets a
 // lowest level of 5 times the noise, which is the lowest average of the last seconds without a carrier.
-void TEF6686::updateLevel() {
+void TEF6686::updateLevel(bool enabled,bool monitorOnly) {
   static const byte READS = 8;
   static unsigned long timer = 0;
   static uint16_t tuned = 0;
   static float real = 0, imaginary = 0, average = 0, lowest = 0, lowestBefore = 0, floorSet = 0;
   static byte count = 0, hold = 0, loaded = PATCH_NORMAL;
 
+  static byte previousNR=0;
+  static bool previousMonitor=false;
+  byte active=enabled?nr:0;
+  bool ssb=patchVariant & PATCH_SSB;
+  int original=ssb?baseCutoff:0;
+  if(active!=previousNR || previousMonitor!=monitorOnly || loaded!=patchVariant ||
+     (!ssb && !(patchVariant & PATCH_NFM) && tuned!=tunedAM)) {
+    previousMonitor=monitorOnly;
+    voiceNoise.reset();
+    if(previousNR || active) {
+      CutNoise(0);
+      if(tunedAM) audioCutoff(ssb && !monitorOnly ? voiceNoise.speechLimit(active,original) : original);
+    }
+    previousNR=active;
+  }
   if (tunedAM == 0 || patchVariant & PATCH_NFM) {
-    if (noiseCut != 0) CutNoise(0);
+    if (!active && noiseCut != 0) CutNoise(0);
     loaded = patchVariant;
     if (millis() - timer < 100) return;
     timer = millis();
     if (tunedAM != 0) MeasureStrength(tunerVersion == 102 ? 0x051A : 0x0533, 1);
     else MeasureStrength(tunerVersion == 102 ? 0x0498 : 0x04A8, 8);                               // The last 8 samples
+    if(active && carrierReads>=4) {
+      voiceNoise.step(active,(carrierNoise-3.f)/12.f,0);
+      CutNoise(voiceNoise.reduction);
+    }
     return;
   }
   if (millis() - timer < 100) return;
@@ -988,13 +1040,18 @@ void TEF6686::updateLevel() {
     MeasurePhase(turns, READS - 1);
     if (carrier > 0.5f) hold = 20;                                                                // A weak station stays open for 2 seconds
     else if (hold > 0) hold--;
-    float cut = hold > 0 ? 0 : constrain((0.5f - carrier) / 0.25f, 0.0f, 1.0f) * (nr ? NR_CUT : NOISE_CUT);
+    if(active) {
+      voiceNoise.step(active,(carrier-.22f)/.38f,0);
+      audioCutoff(voiceNoise.limit);
+      CutNoise(voiceNoise.reduction);
+      return;
+    }
+    float cut = hold > 0 ? 0 : constrain((0.5f - carrier) / 0.25f, 0.0f, 1.0f) * NOISE_CUT;
     CutNoise(cut > noiseCut ? min(cut, noiseCut + 1.5f) : max(cut, noiseCut - 4));
     return;
   }
 
-  static byte open = 0;
-  if (!nr && noiseCut != 0) CutNoise(0);
+  if (!active && noiseCut != 0) CutNoise(0);
   uint16_t level, scale;
   bool v102 = tunerVersion == 102;
   if (!agcWritten && !v102) Tuner_Write_Memory(0x17C5, agcFast ? 2000 : 24000);                 // 50 ms or 0.6 s
@@ -1009,12 +1066,11 @@ void TEF6686::updateLevel() {
     float ratio = average / (lowestBefore == 0 ? lowest : min(lowest, lowestBefore));
     SetCarrierNoise(ratio > 1.1f ? 10 * log10f(ratio * ratio - 1) : 0);
   }
-  if (nr) {                                                                                       // A gate: the sound goes down when there is only noise
-    float ratio = lowest > 0 ? average / (lowestBefore == 0 ? lowest : min(lowest, lowestBefore)) : 10;   // No floor yet: open
-    if (ratio > 1.6f || carrier > 0.5f) open = 5;                                                 // A station or a carrier; stays open for half a second
-    else if (open > 0) open--;
-    float cut = open > 0 ? 0 : constrain((1.6f - ratio) / 0.4f, 0.0f, 1.0f) * NR_CUT;
-    CutNoise(cut > noiseCut ? min(cut, noiseCut + 2) : cut);                                     // Opens at once, closes slowly
+  if(active) {
+    float floor=lowestBefore>0?min(lowest,lowestBefore):lowest;
+    voiceNoise.trackSSB(active,count,carrier,max(now,average),floor,original);
+    if(!monitorOnly) audioCutoff(voiceNoise.speechLimit(active,original));
+    CutNoise(voiceNoise.reduction);
   }
   if (count < 5) {                                                                                // Let it settle after tuning
     count++;
@@ -2113,62 +2169,25 @@ void TEF6686::processRDSGroup(byte showrdserrors) {
         } break;
 
       case RDS_GROUP_4A: {
-          if (!rdsBerrorThreshold && !rdsCerrorThreshold && !rdsDerrorThreshold && rds.ctupdate && (rds.PICTlock == rds.rdsA || rds.PICTlock == 0)) {
-            // CT
-            uint32_t mjd;
-            mjd = (rds.rdsB & 0x03);
-            mjd <<= 15;
-            mjd += ((rds.rdsC >> 1) & 0x7FFF);
-            uint16_t hour, minute, day = 1, month = 1, year = 2020;
-            int32_t timeoffset;
-
-            long J, C, Y, M;
-            J = mjd + 2400001 +  68569;
-            C = 4 * J / 146097;
-            J = J - (146097 * C + 3) / 4;
-            Y = 4000 * (J + 1) / 1461001;
-            J = J - 1461 * Y / 4 + 31;
-            M = 80 * (J + 0) / 2447;
-
-            if ((J - 2447 * M / 80) < 32) day = J - 2447 * M / 80;
-            J = M / 11;
-
-            if ((M +  2 - (12 * J)) < 13) month = M +  2 - (12 * J);
-            if ((100 * (C - 49) + Y + J) > 2022) year = 100 * (C - 49) + Y + J;
-
-            hour = ((rds.rdsD >> 12) & 0x000f);
-            hour += ((rds.rdsC << 4) & 0x0010);
-            timeoffset = rds.rdsD & 0x001f;
-            if (bitRead(rds.rdsD, 5)) timeoffset *= -1;
-            timeoffset *= 1800;
-            minute = (rds.rdsD & 0x0fc0) >> 6;
-
-            if (year < 2024 || hour > 23 || minute > 59 || timeoffset > 55800 || timeoffset < -55800) break;
-
-            struct tm tm;
-            tm.tm_year = year - 1900;
-            tm.tm_mon = month - 1;
-            tm.tm_mday = day;
-            tm.tm_hour = hour;
-            tm.tm_min = minute;
-            tm.tm_sec = 0;
-            tm.tm_isdst = -1;
-            time_t rdstime = mktime(&tm);
-
-            if (lastrdstime == 0) {
-              lastrdstime = rdstime;
-              lasttimeoffset = timeoffset;
-            }
-            if ((rdstime == lastrdstime + 60 && timeoffset == lasttimeoffset) || showrdserrors != 0) {
-              rds.hasCT = true;
-              rds.time = rdstime;
-              rds.offset = timeoffset;
-            } else {
-              rds.hasCT = false;
-            }
-            lastrdstime = rdstime;
-            lasttimeoffset = timeoffset;
+          if (rdsAerrorThreshold || rdsBerrorThreshold || rdsCerrorThreshold || rdsDerrorThreshold ||
+              !rds.piLocked || rds.correctPI!=rds.rdsA || (rds.PICTlock && rds.PICTlock!=rds.rdsA)) break;
+          uint32_t mjd=(uint32_t(rds.rdsB&3)<<15)|(rds.rdsC>>1);
+          int hour=((rds.rdsC&1)<<4)|(rds.rdsD>>12);
+          int minute=(rds.rdsD>>6)&63;
+          int offset=(rds.rdsD&31)*((rds.rdsD&32) ? -1800 : 1800);
+          time_t ct=ClockRules::ctSeconds(mjd,hour,minute);
+          if (!ct || offset< -43200 || offset>50400) break;
+          uint32_t now=millis();
+          if (ct==lastrdstime && lastCtPI==rds.rdsA) break;
+          rds.hasCT=lastCtPI==rds.rdsA && ClockRules::validPair(lastrdstime,ct,now-lastCtMs);
+          if (rds.hasCT) {
+            rds.time=ct;
+            rds.offset=offset;
+            rds.ctReceived=now;
           }
+          lastrdstime=ct;
+          lastCtPI=rds.rdsA;
+          lastCtMs=now;
         } break;
 
       case RDS_GROUP_10A: {
@@ -2721,6 +2740,9 @@ void TEF6686::clearRDS (bool fullsearchrds) {
   rds.hasTA = false;
   rds.taTimer = 0;
   rds.hasCT = false;
+  lastrdstime=0;
+  lastCtMs=0;
+  lastCtPI=0;
   rds.hasTMC = false;
   rds.hasAID = false;
   rds.hasPTYN = false;

@@ -947,11 +947,13 @@ static byte Tuner_Patch_Changes(byte TEF, byte variant, bool lut, PatchChanges *
 
 bool Tuner_Read_Memory_Now(uint16_t address, uint16_t &value) {
   TunerGuard guard;
-  unsigned char cmd[] = {0xFA, 0x82, 0x01, 0x00, 0x00, highByte(address), lowByte(address)}, answer[2];
+  unsigned char cmd[] = {0xFA, 0x82, 0x01, 0x00, 0x00, highByte(address), lowByte(address)};
   Wire.beginTransmission(tefAddress);
   Wire.write(cmd, sizeof(cmd));
-  if (Wire.endTransmission() != 0 || !Tuner_ReadBuffer(answer, 2)) return false;
-  value = word(answer[0], answer[1]);
+  // Already holding tunerLock. Keep the STOP between command and reply.
+  if (Wire.endTransmission()!=0 || Wire.requestFrom(tefAddress,uint8_t(2))!=2) return false;
+  uint8_t hi=Wire.read();
+  value=word(hi,Wire.read());
   return true;
 }
 

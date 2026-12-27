@@ -1,4 +1,7 @@
+#include "deepena.h"
 #include "logbook.h"
+#include "rds_view.h"
+#include "radio_clock.h"
 #include "constants.h"
 #include <EEPROM.h>
 #include <esp_timer.h>
@@ -87,7 +90,7 @@ static const char PAGE_HEAD[] PROGMEM =
   ".go-to-bottom {position: fixed;bottom: 30px;right: 30px;z-index: 100;}"
   ".sort-icon {position: absolute;right: 10px;top: 50%;transform: translateY(-50%);color: #ccc;}"
   "@media (max-width: 768px) {table {width: 100%;}th, td {font-size: 14px;padding: 8px;}}"
-  "a { text-decoration:none };"
+  "a {color:#81e7d0}body{overflow-wrap:anywhere}table{display:block;max-width:100%;overflow-x:auto}th,td{white-space:nowrap}th{padding-right:26px}"
   "</style>"
   "</head><body>";
 
@@ -136,14 +139,15 @@ static void sendPiece(String &html) {
 }
 
 void handleRoot() {
+  const bool en=Deepena::webEnglish();
   // The page needs about 18 kB for a moment, also with an empty logbook, of which 2 kB is taken by now. With less it
   // came cut off and the radio stood still for 8 to 14 seconds, so the browser is asked to come back
   if (FreeBytes() < 17000) {
-    webserver.send(503, "text/html", "<meta http-equiv=\"refresh\" content=\"3\">Busy, trying again...");
+    webserver.send(503, "text/html", en?"<meta http-equiv=\"refresh\" content=\"3\">Busy, trying again...":"<meta charset=utf-8><meta http-equiv=\"refresh\" content=\"3\">Radio zajęte, ponawiam...");
     return;
   }
   if (!SPIFFS.exists("/logbook.csv")) {
-    webserver.send(500, "text/plain", "Failed to open logbook");
+    webserver.send(500, "text/plain; charset=utf-8", en?"Failed to open logbook":"Błąd otwarcia dziennika");
     return;
   }
 
@@ -153,10 +157,9 @@ void handleRoot() {
   sendText(PAGE_HEAD, sizeof(PAGE_HEAD) - 1);
   String html;
 
-  html += "<a href=\"https://fmdx.org/\" target=\"_blank\">";
-  html += "<img src=\"/logo.png\" alt=\"FMDX website\">";
-  html += "</a>";
-
+  html += "<a href='/'>Deepena &middot; Radio</a> | ";
+  html += en?"<a href='/debug'>Deepena &middot; Diagnostics</a>":"<a href='/debug'>Deepena &middot; Diagnostyka</a>";
+  if(!en) html+="<script>document.documentElement.lang='pl'</script>";
   html += "<h1>" + String(textUI(286)) + "</h1>";
   html += "<button onclick=\"window.location.href='/downloadCSV'\">" + String(textUI(287)) + "</button>";
 
@@ -169,6 +172,12 @@ void handleRoot() {
           " | free heap: " + String(ESP.getFreeHeap()) + " (min " + String(ESP.getMinFreeHeap()) + ") | Wi-Fi links lost: " + String(wifiDisconnects) + "</p>";
   html += "<button class=\"go-to-bottom\" onclick=\" window.scrollTo(0, document.body.scrollHeight);\">" + String(textUI(289)) + "</button>";
 
+  if(!en) {
+    html.replace("reset:","restart:");
+    html.replace("uptime:","czas pracy:");
+    html.replace("free heap:","wolna RAM:");
+    html.replace("Wi-Fi links lost:","rozłączenia Wi-Fi:");
+  }
   sendPiece(html);
   sendText(PAGE_SCRIPT, sizeof(PAGE_SCRIPT) - 1);
   fs::File file = SPIFFS.open("/logbook.csv", "r");                                           // Only now: an open file takes 6 kB
@@ -186,6 +195,13 @@ void handleRoot() {
       String column;
       startIndex = csvNext(header, startIndex, column);
 
+      if(!en) {
+        if(column=="Date") column="Data";
+        else if(column=="Time") column="Godzina";
+        else if(column=="Frequency") column="Częstotliwość";
+        else if(column=="Signal") column="Sygnał";
+        else if(column=="Long PS") column="Długi PS";
+      }
       html += "<th onclick=\"sortTable(" + String(columnIndex) + ")\">" + htmlEscape(column);
       html += "<span class=\"sort-icon\"></span></th>";
 
@@ -259,7 +275,7 @@ void handleRoot() {
 void handleDownloadCSV() {
   fs::File file = SPIFFS.open("/logbook.csv", "r");
   if (!file) {
-    webserver.send(500, "text/plain", "Failed to open logbook for download");
+    webserver.send(500, "text/plain; charset=utf-8", Deepena::webEnglish()?"Failed to open logbook for download":"Błąd pobierania dziennika");
     return;
   }
 
@@ -389,30 +405,13 @@ String getCurrentDateTime(bool inUTC) {
     return "-,-";
   }
 
-  struct tm timeInfo;
-  if (!getLocalTime(&timeInfo, 0)) {                  // Timeout 0: the default waits up to 5 s when the year is before 2017
-    return "-,-";
-  }
-
-  time_t currentEpoch = mktime(&timeInfo);
-
+  struct tm timeInfo{};
+  time_t currentEpoch=time(nullptr);
+  long shift=RadioClock::offset(currentEpoch);
   String utcOffset;
-
-  if (!inUTC) {
-    currentEpoch += (NTPupdated ? NTPoffsetSeconds() : radio.rds.offset);
-
-    if (NTPupdated && autoDST) {
-      struct tm tempTimeInfo;
-      localtime_r(&currentEpoch, &tempTimeInfo);
-      if (isDST(mktime(&tempTimeInfo))) {
-        currentEpoch += 3600;
-      }
-    }
-  } else {
-    utcOffset = UTCoffsetText(NTPupdated ? NTPoffsetSeconds() : radio.rds.offset);
-  }
-
-  localtime_r(&currentEpoch, &timeInfo);
+  if (inUTC) utcOffset=UTCoffsetText(shift);
+  else currentEpoch+=shift;
+  if (!gmtime_r(&currentEpoch,&timeInfo)) return "-,-";
 
   char buf[20];
   String minutesSeconds = String(":") + (timeInfo.tm_min < 10 ? "0" : "") + String(timeInfo.tm_min) + ":" + (timeInfo.tm_sec < 10 ? "0" : "") + String(timeInfo.tm_sec);
@@ -434,36 +433,6 @@ String getCurrentDateTime(bool inUTC) {
 
   if (inUTC) return String(buf) + "," + timeText + ", " + utcOffset + ",";
   return String(buf) + "," + timeText;
-}
-
-// European summer time: from the last Sunday of March, 2:00, to the last Sunday of October, 3:00
-bool isDST(time_t t) {
-  struct tm timeInfo;
-  localtime_r(&t, &timeInfo);
-
-  int month = timeInfo.tm_mon + 1;
-  int day = timeInfo.tm_mday;
-  int hour = timeInfo.tm_hour;
-  int weekday = timeInfo.tm_wday;                     // 0 = Sunday
-
-  if (month == 3) {
-    int lastSunday = 31 - ((weekday + 31 - day) % 7);
-    return day > lastSunday || (day == lastSunday && hour >= 2);
-  }
-
-  if (month == 10) {
-    int lastSunday = 31 - ((weekday + 31 - day) % 7);
-    return day < lastSunday || (day == lastSunday && hour < 3);
-  }
-
-  return month > 3 && month < 10;
-}
-
-void handleLogo() {
-  freeBefore = FreeBytes();
-  webserver.setContentLength(sizeof(logo_png));
-  webserver.send(200, "image/png", "");
-  sendText((const char *)logo_png, sizeof(logo_png));
 }
 
 void printLogbookCSV() {
@@ -531,9 +500,11 @@ void sendUDPlog() {
 
   String AF = "";
   if (radio.rds.hasAF && radio.af_counter > 0) {
-    for (byte i = 0; i < radio.af_counter; i++) {
-      AF += String(radio.af[i].frequency / 100) + "." + String((radio.af[i].frequency % 100) / 10) +
-            (i == radio.af_counter - 1 ? "" : ";");
+    AfList list{};
+    for (int i=0;i<radio.af_counter && i<50;i++) list.add(radio.af[i].frequency,freqInt);
+    for (int i=0;i<list.count;i++) {
+      if (i) AF+=";";
+      AF+=String(list.freq[i]/100)+"."+String((list.freq[i]%100)/10);
     }
   }
 

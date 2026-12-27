@@ -1,3 +1,4 @@
+#include "ui_language.h"
 /*!
    @file WiFiConnect.cpp
 
@@ -13,6 +14,7 @@
 
    GNU General Public License v3.0
 */
+#include "deepena.h"
 #include "WiFiConnect.h"
 
 #include "constants.h"
@@ -89,6 +91,7 @@ static const char TPL_STYLE[] PROGMEM =
     "margin:0 0 12px;cursor:pointer;font-weight:400;text-transform:none;letter-spacing:0}"
   ".hn input{width:auto;margin:0;accent-color:#4db691;-webkit-appearance:auto;appearance:auto}"
   ".ipf{display:none}"
+  "body,button,.n span{overflow-wrap:anywhere;white-space:normal}button{height:auto;min-height:44px}"
   "</style>";
 
 // Configuration page: network scan, password toggle, hidden network, DHCP toggle
@@ -187,8 +190,14 @@ WiFiConnect::WiFiConnect() {
   _apName[0] = '\0';
 }
 
+void WiFiConnect::preparePortal() {
+  setAPName();
+  snprintf(_apPassword, sizeof(_apPassword), "%08lu", (unsigned long)(esp_random() % 100000000));
+  _token = String(esp_random(), HEX) + String(esp_random(), HEX);
+}
+
 void WiFiConnect::setAPName() {
-  String ssid = "TEF_" + String(ESP_getChipId());
+  String ssid = "Deepena-" + String(ESP_getChipId());
   strcpy(_apName, ssid.c_str());
 }
 
@@ -258,8 +267,7 @@ boolean WiFiConnect::autoConnect(char const *ssidName, char const *ssidPassword,
     if (ssidName == NULL || strlen(ssidName) == 0) {
       wifi_config_t conf;
       esp_wifi_get_config(WIFI_IF_STA, &conf);
-      String stored_ssid = String(reinterpret_cast<const char*>(conf.sta.ssid));
-      if (stored_ssid == "") {
+      if (!conf.sta.ssid[0]) {
         return false;
       }
       WiFi.begin();
@@ -301,7 +309,9 @@ class PortalServer : public WebServer {
 boolean WiFiConnect::startConfigurationPortal(int8_t cancelPin) {
   delay(50);
 
+  if (!_apPassword[0]) preparePortal();
   WiFi.mode(WIFI_AP_STA);
+  Deepena::initNetworks();
   WiFi.setAutoReconnect(false);                                               // After a wrong password the search for the network would keep taking the access point off its channel
   setWiFiCountryWorldwide();
 
@@ -311,8 +321,17 @@ boolean WiFiConnect::startConfigurationPortal(int8_t cancelPin) {
   server->on("/",        std::bind(&WiFiConnect::handleRoot, this));
   server->on("/wifi",    std::bind(&WiFiConnect::handleWifi, this));
   server->on("/scan",    std::bind(&WiFiConnect::handleScan, this));
-  server->on("/wifisave", std::bind(&WiFiConnect::handleWifiSave, this));
-  server->on("/logo.png", std::bind(&WiFiConnect::handleLogo, this));
+  server->on("/forget", HTTP_POST, [this]() {
+    String value = server->arg("index");
+    if (server->arg("token") != _token || value.length() != 1 || !isDigit(value[0]))
+      return server->send(403, "text/plain; charset=utf-8", UI::tr("Invalid request","Nieprawidłowe żądanie"));
+    NetworkList next = Deepena::networks;
+    if (!next.remove(value.toInt()) || !Deepena::store(next))
+      return server->send(500, "text/plain; charset=utf-8", UI::tr("Could not delete profile","Nie można usunąć profilu"));
+    server->sendHeader("Location", "/wifi");
+    server->send(303);
+  });
+  server->on("/wifisave", HTTP_POST, std::bind(&WiFiConnect::handleWifiSave, this));
 
   // Captive portal detection of the operating systems: answering with the root page opens the popup
   server->on("/fwlink",              std::bind(&WiFiConnect::handleRoot, this));  // Windows
@@ -328,8 +347,7 @@ boolean WiFiConnect::startConfigurationPortal(int8_t cancelPin) {
 
   // A phone that knows this network joins the moment it appears and checks for a login page once:
   // both servers have to answer from then on, or the page never pops up
-  setAPName();
-  WiFi.softAP(_apName);
+  WiFi.softAP(_apName, _apPassword);
   for (byte i = 0; i < 50 && WiFi.softAPIP() == IPAddress((uint32_t)0); i++) delay(10);
   dnsServer->setErrorReplyCode(DNSReplyCode::NoError);
   dnsServer->start(DNS_PORT, "*", WiFi.softAPIP());                           // Every name resolves to the access point
@@ -355,6 +373,10 @@ boolean WiFiConnect::startConfigurationPortal(int8_t cancelPin) {
       _readyToConnect = false;
 
       if (autoConnect(_ssid.c_str(), _password.c_str(), WIFI_AP_STA)) {
+        if (!saveProfile()) {
+          WiFi.disconnect(false, false);
+          continue;
+        }
         WiFi.mode(WIFI_STA);
         delay(500);
         break;
@@ -372,7 +394,10 @@ boolean WiFiConnect::startConfigurationPortal(int8_t cancelPin) {
   server->close();
   server.reset();
   dnsServer.reset();
-  WiFi.setAutoReconnect(true);
+  WiFi.mode(WIFI_STA);
+  _password = "";
+  _token = "";
+  memset(_apPassword, 0, sizeof(_apPassword));
   _paramsCount = 0;                                                           // The parameters live on the stack of the caller
 
   return (WiFi.status() == WL_CONNECTED);
@@ -380,6 +405,7 @@ boolean WiFiConnect::startConfigurationPortal(int8_t cancelPin) {
 
 // The pages go out in parts: whole in memory they take so much that the network stack has no room left to send them
 void WiFiConnect::beginPage() {
+  server->sendHeader("Cache-Control", "no-store");
   server->setContentLength(CONTENT_LENGTH_UNKNOWN);
   server->send(200, "text/html", "");
 }
@@ -398,11 +424,12 @@ void WiFiConnect::handleRoot() {
     "<meta name='viewport' content='width=device-width,initial-scale=1,user-scalable=no'>"
     "<title>");
   page += textUI(315);
+  if(UI::polish) page.replace("lang='en'","lang='pl'");
   page += F("</title>");
   sendPart(page);
   server->sendContent_P(TPL_STYLE);
   page += F("</head><body><div class='w'>"
-    "<img class='logo' src='/logo.png' alt='FMDX'><h1>");
+    "<strong class='logo'>Deepena</strong><h1>");
   page += _apName;
   page += F("</h1><div class='msg'>");
   page += textUI(301);
@@ -421,15 +448,26 @@ void WiFiConnect::handleWifi() {
     "<meta name='viewport' content='width=device-width,initial-scale=1,user-scalable=no'>"
     "<title>");
   page += textUI(316);
+  if(UI::polish) page.replace("lang='en'","lang='pl'");
   page += F("</title>");
   sendPart(page);
   server->sendContent_P(TPL_STYLE);
   page += F("</head><body><div class='w'>"
-    "<img class='logo' src='/logo.png' alt='FMDX'><h1>");
+    "<strong class='logo'>Deepena</strong><h1>");
   page += _apName;
   page += F("</h1>");
 
-  page += F("<div class='cd'><h2>");                                          // Networks
+  page += UI::tr("<div class='cd'><h2>Deepena &middot; Saved networks</h2>","<div class='cd'><h2>Deepena &middot; Zapisane sieci</h2>");
+  for (int i = 0; i < Deepena::networks.count; ++i) {
+    const auto &p = Deepena::networks.items[i];
+    page += String("<form method=post action=/forget>") + (i + 1) + ". " + Deepena::escape(p.ssid);
+    page += p.fixed ? UI::tr(" (static)"," (stały IP)") : " (DHCP)";
+    page += "<input type=hidden name=token value='" + _token + "'><input type=hidden name=index value=" + i + ">";
+    page += UI::tr("<button class=alt>Forget</button></form>","<button class=alt>Zapomnij</button></form>");
+  }
+  page += UI::tr("<p>Up to 5 networks. Connecting again updates a profile and moves it to the top.</p></div>","<p>Możesz zapisać do 5 sieci. Ponowne połączenie aktualizuje profil i przenosi go na początek.</p></div>");
+  sendPart(page);
+  page += F("<div class='cd'><h2>");
   page += textUI(302);
   page += F("</h2><div id='nl'><div class='ldw'><span class='ld'></span></div></div>"
     "<button class='alt' onclick='scan()'>");
@@ -439,6 +477,7 @@ void WiFiConnect::handleWifi() {
   page += F("<div class='cd'><h2>");                                          // Connection form
   page += textUI(308);
   page += F("</h2><form method='post' action='wifisave' autocomplete='off'>");
+  page += "<input type=hidden name=token value='" + _token + "'>";
 
   page += F("<label class='hn'><input type='checkbox' id='hn' onchange='toggleHn()'> ");
   page += textUI(303);
@@ -505,7 +544,8 @@ void WiFiConnect::handleWifi() {
       page += F(" placeholder='");
       page += _params[i]->getPlaceholder();
       page += F("' value='");
-      page += _params[i]->getValue();
+      if (!strcmp(_params[i]->getID(), "RabbitearsUser"))
+        page += Deepena::escape(_params[i]->getValue());
       page += F("' ");
       page += _params[i]->getCustomHTML();
       page += F(">");
@@ -516,9 +556,10 @@ void WiFiConnect::handleWifi() {
     }
   }
 
+  page += UI::tr("<p class=msg>Leave secret fields empty to keep the current XDR password.</p>","<p class=msg>Pozostaw pole klucza puste, aby zachować obecny klucz XDR.</p>");
   page += F("<button type='submit'>");
   page += textUI(308);
-  page += F("</button></form></div>");
+  page += UI::tr("</button><button class=alt name=saveOnly value=1 type=submit>Save without connecting</button></form></div>","</button><button class=alt name=saveOnly value=1 type=submit>Zapisz bez łączenia</button></form></div>");
 
   String nnText = textUI(317);
   nnText.replace("'", "\\'");
@@ -585,15 +626,32 @@ void WiFiConnect::handleScan() {
   server->send(200, "application/json", json);
 }
 
+bool WiFiConnect::saveProfile() {
+  NetworkProfile p = {};
+  _ssid.toCharArray(p.ssid, sizeof(p.ssid));
+  _password.toCharArray(p.password, sizeof(p.password));
+  p.fixed = _staticIPEnabled;
+  p.ip = _ip;
+  p.gateway = _gw;
+  p.mask = _sn;
+  NetworkList next = Deepena::networks;
+  return next.save(p) && Deepena::store(next);
+}
+
 void WiFiConnect::handleWifiSave() {
   _ssid = server->arg("s").c_str();
-  _ssid.trim();
+  if (server->arg("token") != _token) return server->send(403, "text/plain; charset=utf-8", UI::tr("Invalid request","Nieprawidłowe żądanie"));
   _password = server->arg("p").c_str();
-  _password.trim();
+  if (!_ssid.length() || _ssid.length() > 32 || _password.length() > 64)
+    return server->send(400, "text/plain; charset=utf-8", UI::tr("Check SSID and password lengths","Sprawdź długość nazwy sieci i hasła"));
+  if (Deepena::networks.count == NetworkList::limit && Deepena::networks.find(_ssid.c_str()) < 0)
+    return server->send(409, "text/plain; charset=utf-8", UI::tr("Forget one network first","Najpierw usuń jedną sieć"));
 
   for (int i = 0; i < _paramsCount; i++) {
     if (_params[i] == NULL || _params[i]->getID() == NULL) continue;
     String value = server->arg(_params[i]->getID()).c_str();
+    // Blank secret fields retain the previous value. Never send saved secrets to a browser.
+    if (!value.length() && strcmp(_params[i]->getID(), "RabbitearsUser")) continue;
     value.toCharArray(_params[i]->_value, _params[i]->_length);
   }
 
@@ -603,11 +661,22 @@ void WiFiConnect::handleWifiSave() {
     sn.fromString(server->arg("sn")) &&
     gw.fromString(server->arg("gw"));
 
+  if (!server->hasArg("dhcp") && !validStaticIP)
+    return server->send(400, "text/plain; charset=utf-8", UI::tr("Invalid static IP, subnet or gateway","Nieprawidłowy adres IP, maska lub brama"));
   _staticIPEnabled = validStaticIP;
   if (validStaticIP) {
     _ip = ip;
     _sn = sn;
     _gw = gw;
+  }
+
+  if (server->hasArg("saveOnly")) {
+    if (!saveProfile()) return server->send(500, "text/plain; charset=utf-8", UI::tr("Could not save network","Nie udało się zapisać sieci"));
+    _password = "";
+    _staticIPEnabled = false;
+    server->sendHeader("Location", "/wifi");
+    server->send(303);
+    return;
   }
 
   beginPage();
@@ -616,11 +685,12 @@ void WiFiConnect::handleWifiSave() {
     "<meta name='viewport' content='width=device-width,initial-scale=1,user-scalable=no'>"
     "<title>");
   page += textUI(318);
+  if(UI::polish) page.replace("lang='en'","lang='pl'");
   page += F("</title>");
   sendPart(page);
   server->sendContent_P(TPL_STYLE);
   page += F("</head><body><div class='w'>"
-    "<img class='logo' src='/logo.png' alt='FMDX'><h1>");
+    "<strong class='logo'>Deepena</strong><h1>");
   page += _apName;
   page += F("</h1><div class='cd'>");
 
@@ -629,7 +699,7 @@ void WiFiConnect::handleWifiSave() {
     "<p style='margin-top:14px;color:#ddd'>");
   page += textUI(310);
   page += F(" <strong style='color:#5bd6ab'>");
-  page += _ssid;
+  page += Deepena::escape(_ssid);
   page += F("</strong> ...</p></div>");
 
   // The page polls /foo every 3 s: an answer means the access point is still up (failed), 20 timeouts mean connected
@@ -647,7 +717,7 @@ void WiFiConnect::handleWifiSave() {
   page += F("<div class='ok' id='ok'>");
   page += textUI(311);
   page += F(" <strong>");
-  page += _ssid;
+  page += Deepena::escape(_ssid);
   page += F("</strong>!<br>");
   page += textUI(312);
   page += F("</div>");
@@ -655,7 +725,7 @@ void WiFiConnect::handleWifiSave() {
   page += F("<div class='fail' id='fl'>");
   page += textUI(313);
   page += F(" <strong>");
-  page += _ssid;
+  page += Deepena::escape(_ssid);
   page += F("</strong>.<br><a href='/'>");
   page += textUI(314);
   page += F("</a></div>");
@@ -667,38 +737,23 @@ void WiFiConnect::handleWifiSave() {
   _readyToConnect = true;
 }
 
-void WiFiConnect::handleLogo() {
-  server->send_P(200, "image/png", (const char*)logo_png, sizeof(logo_png));
-}
 
 void WiFiConnect::handleNotFound() {
   if (captivePortal()) {
     return;
   }
 
-  String message = "File Not Found\n\n";
-  message += "URI: ";
-  message += server->uri();
-  message += "\nMethod: ";
-  message += (server->method() == HTTP_GET) ? "GET" : "POST";
-  message += "\nArguments: ";
-  message += server->args();
-  message += "\n";
-
-  for (uint8_t i = 0; i < server->args(); i++) {
-    message += " " + server->argName(i) + ": " + server->arg(i) + "\n";
-  }
-
+  String message = UI::tr("File Not Found","Nie znaleziono strony");
   server->sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
   server->sendHeader("Pragma", "no-cache");
   server->sendHeader("Expires", "-1");
   server->sendHeader("Content-Length", String(message.length()));
-  server->send(404, "text/plain", message);
+  server->send(404, "text/plain; charset=utf-8", message);
 }
 
 boolean WiFiConnect::captivePortal() {
   if (!isIp(server->hostHeader())) {
-    String msg = "redirect\n";
+    String msg = UI::tr("Redirect","Przekierowanie");
     server->sendHeader("Location", String("http://") + toStringIp(server->client().localIP()), true);
     server->sendHeader("Content-Length", String(msg.length()));
     server->send(302, "text/plain", msg);

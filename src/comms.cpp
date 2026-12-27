@@ -1,4 +1,7 @@
+#include "deepena.h"
+#include "console.h"
 #include "comms.h"
+#include "xdr_stream.h"
 #include "constants.h"
 #include <EEPROM.h>
 #include <ESPmDNS.h>
@@ -7,7 +10,7 @@
 // XDR-GTK scan, bandwidth and login state
 static bool MPXsetbyXDR = false;
 static bool scanner_is_am = false;
-static bool XDRGTKdata;
+static Xdr::Input usbLines,tcpLines;
 static byte BWsetRecall;
 static int scanner_filter;
 static int XDRBWset;
@@ -20,7 +23,7 @@ static unsigned int scanner_end;
 static unsigned int scanner_start;
 static unsigned int scanner_step;
 static unsigned long signalstatustimer;
-static uint8_t buff_pos;
+
 extern mem presets[];
 
 static char hostname[] = "tef";                                                                 // For mDNS, and given to the router with DHCP so the name also works where mDNS does not reach
@@ -90,453 +93,421 @@ void AnnounceFreq() {
 }
 
 void Communication() {
-  if (!menu) {
-    if (wifi && _wifiServicesUp) {
-      int packetSize = Udp.parsePacket();
-      if (packetSize > 0) {
-        char packetBuffer[256];             // Longer datagrams are truncated
-        if (packetSize > (int)sizeof(packetBuffer) - 1) packetSize = sizeof(packetBuffer) - 1;
-        Udp.read(packetBuffer, packetSize);
-        packetBuffer[packetSize] = '\0';
+  if (wifi && _wifiServicesUp) {
+    int packetSize = Udp.parsePacket();
+    if (packetSize > 0) {
+      char packetBuffer[256];             // Longer datagrams are truncated
+      if (packetSize > (int)sizeof(packetBuffer) - 1) packetSize = sizeof(packetBuffer) - 1;
+      Udp.read(packetBuffer, packetSize);
+      packetBuffer[packetSize] = '\0';
 
-        String packet = String(packetBuffer);
+      String packet = String(packetBuffer);
 
-        if (packet.equals("from=StationList;freq=?;bandwidth=?")) {
-          ShowFreq(0);
-          return;
-        }
+      if (packet.equals("from=StationList;freq=?;bandwidth=?")) {
+        ShowFreq(0);
+        return;
+      }
 
-        externaltune = true;
+      externaltune = true;
 
-        if (packet.charAt(0) == '*') {
-          if (afscreen) BuildAdvancedRDS();
-          char command = packet.charAt(1);
-          switch (command) {
-            case 'U':
-            case 'D':
-              tunemode = TUNE_MAN;
-              ShowTuneMode();
-              if (command == 'U') TuneUp(); else TuneDown();
-              ShowFreq(0);
-              AnnounceFreq();
-              break;
+      if (packet.charAt(0) == '*') {
+        char command = packet.charAt(1);
+        switch (command) {
+          case 'U':
+          case 'D':
+            tunemode = TUNE_MAN;
+            if (command == 'U') TuneUp(); else TuneDown();
+            ShowFreq(0);
+            AnnounceFreq();
+            break;
 
-            case '>':
-            case '<':
-              if (command == '>') direction = true; else direction = false;
-              Seek(direction);
-              ShowFreq(0);
-              break;
+          case '>':
+          case '<':
+            if (command == '>') direction = true; else direction = false;
+            Seek(direction);
+            ShowFreq(0);
+            break;
 
-            case 'T':
-              uint16_t freqtemp;
-              freqtemp = packet.substring(2).toInt();
-              if (band == BAND_FM) freqtemp -= ConverterSet * 100;
-              if (seek) seek = false;
-              radio.clearRDS(fullsearchrds);
+          case 'T':
+            uint16_t freqtemp;
+            freqtemp = packet.substring(2).toInt();
+            if (band == BAND_FM) freqtemp -= ConverterSet * 100;
+            if (seek) seek = false;
+            radio.clearRDS(fullsearchrds);
 
-              if (freqtemp >= LowEdgeOIRTSet && freqtemp <= HighEdgeOIRTSet) {
-                frequency_OIRT = freqtemp;
-                if (afscreen || advancedRDS) {
-                  BuildDisplay();
-                  SelectBand();
-                }
-                if (band != BAND_OIRT) {
-                  band = BAND_OIRT;
-                  SelectBand();
-                }
-                radio.SetFreq(frequency_OIRT);
-              } else if (freqtemp >= FREQ_FM_LOW_EDGE_MIN && freqtemp <= FREQ_FM_HIGH_EDGE_MAX) {
-                frequency = freqtemp;
-                if (afscreen || advancedRDS) {
-                  BuildDisplay();
-                  SelectBand();
-                }
-                if (band != BAND_FM) {
-                  band = BAND_FM;
-                  SelectBand();
-                }
-                radio.SetFreq(frequency);
-              }
-              ShowFreq(0);
-              AnnounceFreq();
-              break;
-
-            case 'S': if (!scandxmode) startFMDXScan(); break;
-            case 'E': if (scandxmode) cancelDXScan(); break;
-
-            case 'R': radio.clearRDS(fullsearchrds); break;
-          }
-          externaltune = false;
-          return;
-        }
-
-        int symPos = packet.indexOf("freq=");
-
-        if (symPos != -1) {
-          String stlfreq = packet.substring(symPos + 5);
-          int freqValue = stlfreq.toInt();
-
-          if (afscreen) BuildAdvancedRDS();
-
-          unsigned int tempfreq;
-          if ((freqValue / 10000) >= FREQ_FM_LOW_EDGE_MIN && (freqValue / 10000) <= FREQ_FM_HIGH_EDGE_MAX) {
-            tempfreq = freqValue / 10000;
-            if (scandxmode) cancelDXScan();
-
-            if (tempfreq >= FREQ_FM_OIRT_START && tempfreq <= FREQ_FM_OIRT_END) {
-              frequency_OIRT = tempfreq;
+            if (freqtemp >= LowEdgeOIRTSet && freqtemp <= HighEdgeOIRTSet) {
+              frequency_OIRT = freqtemp;
               if (band != BAND_OIRT) {
                 band = BAND_OIRT;
                 SelectBand();
               }
               radio.SetFreq(frequency_OIRT);
-            } else {
-              frequency = tempfreq;
+            } else if (freqtemp >= FREQ_FM_LOW_EDGE_MIN && freqtemp <= FREQ_FM_HIGH_EDGE_MAX) {
+              frequency = freqtemp;
               if (band != BAND_FM) {
                 band = BAND_FM;
                 SelectBand();
               }
               radio.SetFreq(frequency);
             }
-          }
+            ShowFreq(0);
+            AnnounceFreq();
+            break;
 
-          if ((freqValue / 1000) >= FREQ_LW_LOW_EDGE_MIN && (freqValue / 1000) <= FREQ_SW_END) {
-            tempfreq = freqValue / 1000;
-            if (scandxmode) cancelDXScan();
-            if (afscreen || advancedRDS) {
-              BuildDisplay();
+          case 'S': if (!scandxmode) startFMDXScan(); break;
+          case 'E': if (scandxmode) cancelDXScan(); break;
+
+          case 'R': radio.clearRDS(fullsearchrds); break;
+        }
+        externaltune = false;
+        return;
+      }
+
+      int symPos = packet.indexOf("freq=");
+
+      if (symPos != -1) {
+        String stlfreq = packet.substring(symPos + 5);
+        int freqValue = stlfreq.toInt();
+
+
+        unsigned int tempfreq;
+        if ((freqValue / 10000) >= FREQ_FM_LOW_EDGE_MIN && (freqValue / 10000) <= FREQ_FM_HIGH_EDGE_MAX) {
+          tempfreq = freqValue / 10000;
+          if (scandxmode) cancelDXScan();
+
+          if (tempfreq >= FREQ_FM_OIRT_START && tempfreq <= FREQ_FM_OIRT_END) {
+            frequency_OIRT = tempfreq;
+            if (band != BAND_OIRT) {
+              band = BAND_OIRT;
               SelectBand();
             }
+            radio.SetFreq(frequency_OIRT);
+          } else {
+            frequency = tempfreq;
+            if (band != BAND_FM) {
+              band = BAND_FM;
+              SelectBand();
+            }
+            radio.SetFreq(frequency);
+          }
+        }
 
-            if (tempfreq >= FREQ_LW_LOW_EDGE_MIN && tempfreq <= FREQ_LW_HIGH_EDGE_MAX) {
-              frequency_LW = tempfreq;
-              if (band != BAND_LW) {
-                band = BAND_LW;
-                SelectBand();
-              } else {
-                radio.SetFreqAM(frequency_LW);
-                frequency_AM = frequency_LW;
-              }
-            } else if (tempfreq >= FREQ_MW_LOW_EDGE_MIN_9K && tempfreq <= FREQ_MW_HIGH_EDGE_MAX_9K) {
-              frequency_MW = tempfreq;
-              if (band != BAND_MW) {
-                band = BAND_MW;
-                SelectBand();
-              } else {
-                radio.SetFreqAM(frequency_MW);
-                frequency_AM = frequency_MW;
-              }
+        if ((freqValue / 1000) >= FREQ_LW_LOW_EDGE_MIN && (freqValue / 1000) <= FREQ_SW_END) {
+          tempfreq = freqValue / 1000;
+          if (scandxmode) cancelDXScan();
+
+          if (tempfreq >= FREQ_LW_LOW_EDGE_MIN && tempfreq <= FREQ_LW_HIGH_EDGE_MAX) {
+            frequency_LW = tempfreq;
+            if (band != BAND_LW) {
+              band = BAND_LW;
+              SelectBand();
             } else {
-              frequency_SW = tempfreq;
-              if (band != BAND_SW) {
-                band = BAND_SW;
-                SelectBand();
-              } else {
-                radio.SetFreqAM(frequency_SW);
-                frequency_AM = frequency_SW;
-              }
+              radio.SetFreqAM(frequency_LW);
+              frequency_AM = frequency_LW;
+            }
+          } else if (tempfreq >= FREQ_MW_LOW_EDGE_MIN_9K && tempfreq <= FREQ_MW_HIGH_EDGE_MAX_9K) {
+            frequency_MW = tempfreq;
+            if (band != BAND_MW) {
+              band = BAND_MW;
+              SelectBand();
+            } else {
+              radio.SetFreqAM(frequency_MW);
+              frequency_AM = frequency_MW;
+            }
+          } else {
+            frequency_SW = tempfreq;
+            if (band != BAND_SW) {
+              band = BAND_SW;
+              SelectBand();
+            } else {
+              radio.SetFreqAM(frequency_SW);
+              frequency_AM = frequency_SW;
             }
           }
-
-          radio.clearRDS(fullsearchrds);
-          ShowFreq(0);
-          AnnounceFreq();
-          store = true;
         }
-        externaltune = false;                                               // Also after a packet that is no command, or the band limit checks stay off
-      }
-    }
 
-    if (Server.hasClient()) {
-      if (RemoteClient.connected()) {
-        Server.accept().stop();
-      } else {
-        wificonnected = true;
-        RemoteClient = Server.accept();
-        RemoteClient.setTimeout(100);                                       // readStringUntil() waits at most 100 ms for a line end
-        RemoteClient.setNoDelay(true);  // small lines go out at once, no Nagle wait
-        _tcpPending = "";
-        passwordcrypt();
-        TcpPrint(saltkey + "\n");
-      }
-    }
-
-    if (wificonnected && !RemoteClient.connected()) {
-      wificonnected = false;
-      RDSSPYTCP = false;
-      XDRGTKTCP = false;
-    }
-
-    if (!RDSSPYTCP && !XDRGTKTCP && RemoteClient.available()) {
-      String data_str = RemoteClient.readStringUntil('\n');
-      if (data_str.indexOf("?F") != -1 || data_str.indexOf("*F") != -1) {
-        RDSSPYTCP = true;
-        RDSSPYUSB = false;
-      } else {
-        if (data_str.equals(cryptedpassword)) {
-          radio.setFMABandw();
-          if (band != BAND_FM) {
-            band = BAND_FM;
-            SelectBand();
-          }
-          XDRGTKTCP = true;
-          if (XDRGTKMuteScreen) MuteScreen(1);
-          TcpPrint("o1,0\n");
-          TcpPrint("G" + String(!EQset) + String(!iMSset) + "\n");
-          store = true;
-        } else {
-          TcpPrint("a0\n");
-        }
-      }
-    }
-
-    if (RDSSPYTCP && RemoteClient.available()) {
-      String data_str = RemoteClient.readStringUntil('\n');
-      int symPos = data_str.indexOf("*F");
-      if (symPos >= 5) {
-        String freq = data_str.substring(0, symPos);
-        freq = freq.substring(0, freq.length() - 1);
-        long newfreq = freq.toInt();
-        if (newfreq < (long)LowEdgeSet * 10 || newfreq > (long)HighEdgeSet * 10) return;   // Outside the FM band edges
-        frequency = newfreq;
-        if (scandxmode) cancelDXScan();
-        radio.SetFreq(frequency);
-        if (afscreen) BuildAdvancedRDS();
         radio.clearRDS(fullsearchrds);
-        if (band != BAND_FM) {
-          band = BAND_FM;
-          SelectBand();
-        }
         ShowFreq(0);
+        AnnounceFreq();
         store = true;
-        RDSSpyAccept();                                                                         // RDS Spy tuned itself and resets its own data
       }
+      externaltune = false;                                               // Also after a packet that is no command, or the band limit checks stay off
     }
+  }
 
-    if (!RDSSPYUSB && !XDRGTKUSB && Serial.available()) {
-      String data_str = Serial.readStringUntil('\n');
-      if (data_str.indexOf("?F") != -1 || data_str.indexOf("*F") != -1) {
-        RDSSPYUSB = true;
-        RDSSPYTCP = false;
-      } else if (data_str.charAt(0) == 'x') {
+  if (Server.hasClient()) {
+    if (RemoteClient.connected()) {
+      Server.accept().stop();
+    } else {
+      // The old socket may have closed between polls. Authenticate the new
+      // connection independently even when the previous flags are still set.
+      XDRGTKTCP=RDSSPYTCP=false;
+      tcpLines.reset();
+      wificonnected = true;
+      RemoteClient = Server.accept();
+      RemoteClient.setTimeout(100);                                       // readStringUntil() waits at most 100 ms for a line end
+      RemoteClient.setNoDelay(true);  // small lines go out at once, no Nagle wait
+      _tcpPending = "";
+      passwordcrypt();
+      TcpPrint(saltkey + "\n");
+    }
+  }
+
+  if (wificonnected && !RemoteClient.connected()) {
+    wificonnected = false;
+    RDSSPYTCP = false;
+    XDRGTKTCP = false;
+  }
+
+  if (!RDSSPYTCP && !XDRGTKTCP && RemoteClient.available()) {
+    String data_str = RemoteClient.readStringUntil('\n');
+    if (data_str.indexOf("?F") != -1 || data_str.indexOf("*F") != -1) {
+      RDSSPYTCP = true;
+      RDSSPYUSB = false;
+    } else {
+      if (data_str.equals(cryptedpassword)) {
         radio.setFMABandw();
         if (band != BAND_FM) {
           band = BAND_FM;
           SelectBand();
         }
-        Serial.print("OK\n");
-        if (band == BAND_FM) Serial.print("T" + String((frequency + ConverterSet * 100) * 10 + radio.getKHz(frequency)) + "\n");
-        else if (band == BAND_OIRT) Serial.print("T" + String(frequency_OIRT * 10 + radio.getKHz(frequency_OIRT)) + "\n");
-        else Serial.print("T" + String(frequency_AM) + "\n");
-        Serial.print("G" + String(!EQset) + String(!iMSset) + "\n");
-        XDRGTKUSB = true;
-        if (XDRGTKMuteScreen) MuteScreen(1);
-      } else if (data_str.charAt(0) == 's') {
-        Serial.print("r:0\n");
-        Serial.print("v:" + String(VERSION) + "\n");
-        Serial.print("m:" + String(EE_PRESETS_CNT) + "\n");
-        Serial.print("s:" + String(EE_PRESETS_FREQUENCY) + "\n");
-        Serial.print("o:" + String(ConverterSet) + "\n");
-        Serial.print("a:" + String(FREQ_LW_LOW_EDGE_MIN) + "," + String(FREQ_SW_END) + "\n");
-        Serial.print("f:" + String((TEF == 205 ? 64000 : 65000)) + "," + String(108000) + "\n");
+        tcpLines.reset();
+        XDRGTKTCP = true;
+        TcpPrint("o1,0\n");
+        TcpPrint("G" + String(!EQset) + String(!iMSset) + "\n");
+        store = true;
+      } else {
+        TcpPrint("a0\n");
+      }
+    }
+  }
 
-        for (byte x = 0; x < EE_PRESETS_CNT; x++) {
-          Serial.print(x + 1);
-          Serial.print(",");
-          Serial.print(presets[x].frequency);
-          if (presets[x].band == BAND_FM || presets[x].band == BAND_OIRT) Serial.print("0");
-          Serial.print(",");
-          Serial.print(presets[x].bw);
-          Serial.print(",");
-          Serial.print(presets[x].ms);
-          Serial.print(",");
-          Serial.print(String(presets[x].RDSPI).substring(0, 4));
-          Serial.print(",");
-          Serial.print(String(presets[x].RDSPS).substring(0, 8));
-          Serial.print("\n");
-        }
-      } else if (data_str.startsWith("S")) {
-        byte mempos = 0;
-        byte memband = 0;
-        unsigned int memfreq = 0;
-        byte membw;
-        byte memms;
-        byte error = 0;
-        data_str.remove(0, 1);
-        int commaPos = data_str.indexOf(',');
+  if (RDSSPYTCP && RemoteClient.available()) {
+    String data_str = RemoteClient.readStringUntil('\n');
+    int symPos = data_str.indexOf("*F");
+    if (symPos >= 5) {
+      String freq = data_str.substring(0, symPos);
+      freq = freq.substring(0, freq.length() - 1);
+      long newfreq = freq.toInt();
+      if (newfreq < (long)LowEdgeSet * 10 || newfreq > (long)HighEdgeSet * 10) return;   // Outside the FM band edges
+      frequency = newfreq;
+      if (scandxmode) cancelDXScan();
+      radio.SetFreq(frequency);
+      radio.clearRDS(fullsearchrds);
+      if (band != BAND_FM) {
+        band = BAND_FM;
+        SelectBand();
+      }
+      ShowFreq(0);
+      store = true;
+      RDSSpyAccept();                                                                         // RDS Spy tuned itself and resets its own data
+    }
+  }
+
+  if (!RDSSPYUSB && !XDRGTKUSB && Serial.available()) {
+    String data_str = Serial.readStringUntil('\n');
+    if (data_str.indexOf("?F") != -1 || data_str.indexOf("*F") != -1) {
+      RDSSPYUSB = true;
+      RDSSPYTCP = false;
+    } else if (data_str.charAt(0) == 'x') {
+      radio.setFMABandw();
+      if (band != BAND_FM) {
+        band = BAND_FM;
+        SelectBand();
+      }
+      Serial.print("OK\n");
+      if (band == BAND_FM) Serial.print("T" + String((frequency + ConverterSet * 100) * 10 + radio.getKHz(frequency)) + "\n");
+      else if (band == BAND_OIRT) Serial.print("T" + String(frequency_OIRT * 10 + radio.getKHz(frequency_OIRT)) + "\n");
+      else Serial.print("T" + String(frequency_AM) + "\n");
+      Serial.print("G" + String(!EQset) + String(!iMSset) + "\n");
+      usbLines.reset();
+      XDRGTKUSB = true;
+    } else if (data_str.charAt(0) == 's') {
+      Serial.print("r:0\n");
+      Serial.print("v:" + String(VERSION) + "\n");
+      Serial.print("m:" + String(EE_PRESETS_CNT) + "\n");
+      Serial.print("s:" + String(EE_PRESETS_FREQUENCY) + "\n");
+      Serial.print("o:" + String(ConverterSet) + "\n");
+      Serial.print("a:" + String(FREQ_LW_LOW_EDGE_MIN) + "," + String(FREQ_SW_END) + "\n");
+      Serial.print("f:" + String((TEF == 205 ? 64000 : 65000)) + "," + String(108000) + "\n");
+
+      for (byte x = 0; x < EE_PRESETS_CNT; x++) {
+        Serial.print(x + 1);
+        Serial.print(",");
+        Serial.print(presets[x].frequency);
+        if (presets[x].band == BAND_FM || presets[x].band == BAND_OIRT) Serial.print("0");
+        Serial.print(",");
+        Serial.print(presets[x].bw);
+        Serial.print(",");
+        Serial.print(presets[x].ms);
+        Serial.print(",");
+        Serial.print(String(presets[x].RDSPI).substring(0, 4));
+        Serial.print(",");
+        Serial.print(String(presets[x].RDSPS).substring(0, 8));
+        Serial.print("\n");
+      }
+    } else if (data_str.startsWith("S")) {
+      byte mempos = 0;
+      byte memband = 0;
+      unsigned int memfreq = 0;
+      byte membw;
+      byte memms;
+      byte error = 0;
+      data_str.remove(0, 1);
+      int commaPos = data_str.indexOf(',');
+
+      if (commaPos != -1) {
+        mempos = data_str.substring(0, commaPos).toInt() - 1;
+
+        data_str.remove(0, commaPos + 1);
+        commaPos = data_str.indexOf(',');
 
         if (commaPos != -1) {
-          mempos = data_str.substring(0, commaPos).toInt() - 1;
-
+          memfreq = data_str.substring(0, commaPos).toInt();
           data_str.remove(0, commaPos + 1);
           commaPos = data_str.indexOf(',');
 
           if (commaPos != -1) {
-            memfreq = data_str.substring(0, commaPos).toInt();
+            membw = data_str.substring(0, commaPos).toInt();
             data_str.remove(0, commaPos + 1);
             commaPos = data_str.indexOf(',');
 
             if (commaPos != -1) {
-              membw = data_str.substring(0, commaPos).toInt();
+              memms = data_str.substring(0, commaPos).toInt();
               data_str.remove(0, commaPos + 1);
               commaPos = data_str.indexOf(',');
 
               if (commaPos != -1) {
-                memms = data_str.substring(0, commaPos).toInt();
+                String rdsPiStr = data_str.substring(0, commaPos);
+                char rdsPi[5] = {0};                                        // All five bytes are stored
+                rdsPiStr.toCharArray(rdsPi, sizeof(rdsPi));
                 data_str.remove(0, commaPos + 1);
-                commaPos = data_str.indexOf(',');
 
-                if (commaPos != -1) {
-                  String rdsPiStr = data_str.substring(0, commaPos);
-                  char rdsPi[5] = {0};                                        // All five bytes are stored
-                  rdsPiStr.toCharArray(rdsPi, sizeof(rdsPi));
-                  data_str.remove(0, commaPos + 1);
+                String rdsPs = data_str;
 
-                  String rdsPs = data_str;
-
-                  if (memfreq >= FREQ_LW_LOW_EDGE_MIN && memfreq <= FREQ_LW_HIGH_EDGE_MAX) {
-                    memband = BAND_LW;
-                  } else if (memfreq > FREQ_LW_HIGH_EDGE_MAX && memfreq <= FREQ_MW_HIGH_EDGE_MAX_10K) {
-                    memband = BAND_MW;
-                  } else if (memfreq > FREQ_MW_HIGH_EDGE_MAX_10K && memfreq <= FREQ_SW_END) {
-                    memband = BAND_SW;
-                  } else if (ConverterSet == 0 && memfreq > FREQ_AIR_LOW_EDGE_MIN && memfreq <= FREQ_AIR_HIGH_EDGE_MAX && membw >= 1 && membw <= 4 && rdsPi[0] == '\0') {   // FM can be used here too: the other bandwidths and a PI code tell them apart
-                    memband = BAND_AIR;
-                    if (!AirBandAvailable()) error |= (1 << 0);
-                  } else if (ConverterSet != 0 && memfreq >= FREQ_FM_OIRT_START * 10 && memfreq <= FREQ_FM_OIRT_END * 10) {
-                    memband = BAND_OIRT;
-                    memfreq /= 10;
-                  } else if ((ConverterSet != 0 && memfreq > FREQ_FM_OIRT_START * 10) || (ConverterSet == 0 && (memfreq > FREQ_FM_OIRT_END * 10 || (memfreq >= FREQ_FM_LOW_EDGE_MIN * 10 && memfreq < FREQ_FM_OIRT_START * 10)) && memfreq <= FREQ_FM_HIGH_EDGE_MAX * 10)) {
-                    memband = BAND_FM;
-                    memfreq /= 10;
-                  } else if (memfreq == EE_PRESETS_FREQUENCY) {
-                    memband = BAND_FM;
-                  } else {
-                    error |= (1 << 0);
-                  }
-
-                  if (mempos == 0 && memfreq == EE_PRESETS_FREQUENCY) error |= (1 << 4);
-
-                  if (mempos >= EE_PRESETS_CNT) error |= (1 << 1);
-
-                  if (memband != BAND_FM && memband != BAND_OIRT) {
-                    if (membw < 1 || membw > AM_FILTERS) error |= (1 << 2);
-                  } else if (membw > FM_FILTERS) {
-                    error |= (1 << 2);
-                  }
-
-                  if (memms > 1) error |= (1 << 3);
-
-                  if (rdsPi[0] != '\0') {
-                    for (int i = 0; i < 4; i++) {
-                      char c = rdsPi[i];
-                      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
-                        error |= (1 << 5);
-                        break;
-                      }
-                    }
-                  }
-
-                  if (error == 0) {
-                    error |= (1 << 7);
-                    memorypos = mempos;
-                    presets[mempos].band = memband;
-                    presets[mempos].frequency = memfreq;
-                    presets[mempos].bw = membw;
-                    presets[mempos].ms = memms;
-                    presets[mempos].demod = 255;                                // The mode of the band
-                    EEPROM.writeByte(mempos + EE_PRESET_DEMOD_START, 0);
-
-                    EEPROM.writeByte(mempos + EE_PRESETS_BAND_START, memband);
-                    EEPROM.writeByte(mempos + EE_PRESET_BW_START, membw);
-                    EEPROM.writeByte(mempos + EE_PRESET_MS_START, memms);
-                    EEPROM.writeUInt((mempos * 4) + EE_PRESETS_FREQUENCY_START, memfreq);
-
-                    for (int i = 0; i < 5; i++) {
-                      presets[mempos].RDSPI[i] = rdsPi[i];
-                      EEPROM.writeByte((mempos * 5) + i + EE_PRESETS_RDSPI_START, rdsPi[i]);
-                    }
-
-                    for (int i = 0; i < 9; i++) {
-                      if (i < 8 && i < (int)rdsPs.length()) {                 // Byte 8 is the terminator
-                        presets[mempos].RDSPS[i] = rdsPs.charAt(i);
-                      } else {
-                        presets[mempos].RDSPS[i] = '\0';
-                      }
-                      EEPROM.writeByte((mempos * 9) + i + EE_PRESETS_RDSPS_START, presets[mempos].RDSPS[i]);
-                    }
-
-                    EEPROM.commit();
-                  }
-                  Serial.print("S:" + String(error, DEC) + "\n");
+                if (memfreq >= FREQ_LW_LOW_EDGE_MIN && memfreq <= FREQ_LW_HIGH_EDGE_MAX) {
+                  memband = BAND_LW;
+                } else if (memfreq > FREQ_LW_HIGH_EDGE_MAX && memfreq <= FREQ_MW_HIGH_EDGE_MAX_10K) {
+                  memband = BAND_MW;
+                } else if (memfreq > FREQ_MW_HIGH_EDGE_MAX_10K && memfreq <= FREQ_SW_END) {
+                  memband = BAND_SW;
+                } else if (ConverterSet == 0 && memfreq > FREQ_AIR_LOW_EDGE_MIN && memfreq <= FREQ_AIR_HIGH_EDGE_MAX && membw >= 1 && membw <= 4 && rdsPi[0] == '\0') {   // FM can be used here too: the other bandwidths and a PI code tell them apart
+                  memband = BAND_AIR;
+                  if (!AirBandAvailable()) error |= (1 << 0);
+                } else if (memfreq >= FREQ_FM_OIRT_START * 10 && memfreq <= FREQ_FM_OIRT_END * 10) {
+                  memband = BAND_OIRT;
+                  memfreq /= 10;
+                } else if ((ConverterSet != 0 && memfreq > FREQ_FM_OIRT_START * 10) || (ConverterSet == 0 && (memfreq > FREQ_FM_OIRT_END * 10 || (memfreq >= FREQ_FM_LOW_EDGE_MIN * 10 && memfreq < FREQ_FM_OIRT_START * 10)) && memfreq <= FREQ_FM_HIGH_EDGE_MAX * 10)) {
+                  memband = BAND_FM;
+                  memfreq /= 10;
+                } else if (memfreq == EE_PRESETS_FREQUENCY) {
+                  memband = BAND_FM;
+                } else {
+                  error |= (1 << 0);
                 }
+
+                if (mempos == 0 && memfreq == EE_PRESETS_FREQUENCY) error |= (1 << 4);
+
+                if (mempos >= EE_PRESETS_CNT) error |= (1 << 1);
+
+                if (memband != BAND_FM && memband != BAND_OIRT) {
+                  if (membw < 1 || membw > AM_FILTERS) error |= (1 << 2);
+                } else if (membw > FM_FILTERS) {
+                  error |= (1 << 2);
+                }
+
+                if (memms > 1) error |= (1 << 3);
+
+                if (rdsPi[0] != '\0') {
+                  for (int i = 0; i < 4; i++) {
+                    char c = rdsPi[i];
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                      error |= (1 << 5);
+                      break;
+                    }
+                  }
+                }
+
+                if (error == 0) {
+                  error |= (1 << 7);
+                  memorypos = mempos;
+                  presets[mempos].band = memband;
+                  presets[mempos].frequency = memfreq;
+                  presets[mempos].bw = membw;
+                  presets[mempos].ms = memms;
+                  presets[mempos].fine = 0;
+                  EEPROM.writeByte(mempos + EE_PRESET_FINE_START, 0);
+                  Console::stationsChanged();
+                  presets[mempos].demod = 255;                                // The mode of the band
+                  EEPROM.writeByte(mempos + EE_PRESET_DEMOD_START, 0);
+
+                  EEPROM.writeByte(mempos + EE_PRESETS_BAND_START, memband);
+                  EEPROM.writeByte(mempos + EE_PRESET_BW_START, membw);
+                  EEPROM.writeByte(mempos + EE_PRESET_MS_START, memms);
+                  EEPROM.writeUInt((mempos * 4) + EE_PRESETS_FREQUENCY_START, memfreq);
+
+                  for (int i = 0; i < 5; i++) {
+                    presets[mempos].RDSPI[i] = rdsPi[i];
+                    EEPROM.writeByte((mempos * 5) + i + EE_PRESETS_RDSPI_START, rdsPi[i]);
+                  }
+
+                  for (int i = 0; i < 9; i++) {
+                    if (i < 8 && i < (int)rdsPs.length()) {                 // Byte 8 is the terminator
+                      presets[mempos].RDSPS[i] = rdsPs.charAt(i);
+                    } else {
+                      presets[mempos].RDSPS[i] = '\0';
+                    }
+                    EEPROM.writeByte((mempos * 9) + i + EE_PRESETS_RDSPS_START, presets[mempos].RDSPS[i]);
+                  }
+
+                  EEPROM.commit();
+                }
+                Serial.print("S:" + String(error, DEC) + "\n");
               }
             }
           }
         }
-      } else if (data_str.startsWith("l") || data_str.startsWith("L")) {
-        printLogbookCSV();
       }
+    } else if (data_str.startsWith("l") || data_str.startsWith("L")) {
+      printLogbookCSV();
     }
-
-    if (RDSSPYUSB && Serial.available()) {
-      String data_str = Serial.readStringUntil('\n');
-      int symPos = data_str.indexOf("*F");
-      if (symPos >= 5) {
-        String freq = data_str.substring(0, symPos);
-        freq = freq.substring(0, freq.length() - 1);
-        long newfreq = freq.toInt();
-        if (newfreq < (long)LowEdgeSet * 10 || newfreq > (long)HighEdgeSet * 10) return;   // Outside the FM band edges
-        frequency = newfreq;
-        if (scandxmode) cancelDXScan();
-        radio.SetFreq(frequency);
-        if (afscreen) BuildAdvancedRDS();
-        radio.clearRDS(fullsearchrds);
-        if (band != BAND_FM) {
-          band = BAND_FM;
-          SelectBand();
-        }
-        ShowFreq(0);
-        store = true;
-        RDSSpyAccept();                                                                         // RDS Spy tuned itself and resets its own data
-      }
-    }
-
-    if (XDRGTKUSB || XDRGTKTCP) XDRGTKRoutine();
   }
+
+  if (RDSSPYUSB && Serial.available()) {
+    String data_str = Serial.readStringUntil('\n');
+    int symPos = data_str.indexOf("*F");
+    if (symPos >= 5) {
+      String freq = data_str.substring(0, symPos);
+      freq = freq.substring(0, freq.length() - 1);
+      long newfreq = freq.toInt();
+      if (newfreq < (long)LowEdgeSet * 10 || newfreq > (long)HighEdgeSet * 10) return;   // Outside the FM band edges
+      frequency = newfreq;
+      if (scandxmode) cancelDXScan();
+      radio.SetFreq(frequency);
+      radio.clearRDS(fullsearchrds);
+      if (band != BAND_FM) {
+        band = BAND_FM;
+        SelectBand();
+      }
+      ShowFreq(0);
+      store = true;
+      RDSSpyAccept();                                                                         // RDS Spy tuned itself and resets its own data
+    }
+  }
+
+  if (XDRGTKUSB || XDRGTKTCP) XDRGTKRoutine();
 }
 
 void XDRGTKRoutine() {
-  if (XDRGTKUSB) {
-    while (Serial.available() > 0) {
-      char c = Serial.read();
-      if (buff_pos < 16 && c != '\n') {
-        buff[buff_pos++] = c;
-      } else {
-        buff[buff_pos] = '\0';
-        buff_pos = 0;
-        XDRGTKdata = true;
-        break;
-      }
-    }
+  static bool tcpFirst=false;
+  const char *buff=nullptr;
+  for(int n=0;n<2 && !buff;++n) {
+    bool tcp=tcpFirst!=(n!=0);
+    if(tcp && XDRGTKTCP && tcpLines.read(RemoteClient)) buff=tcpLines.line;
+    if(!tcp && XDRGTKUSB && usbLines.read(Serial)) buff=usbLines.line;
+    if(buff) tcpFirst=!tcp;
   }
-
-  if (XDRGTKTCP && RemoteClient.available() > 0) {
-    while (RemoteClient.available() > 0) {
-      char c = RemoteClient.read();
-      if (buff_pos < 16 && c != '\n') {
-        buff[buff_pos++] = c;
-      } else {
-        buff[buff_pos] = '\0';
-        buff_pos = 0;
-        XDRGTKdata = true;
-        break;
-      }
-    }
-  }
-
-  if (XDRGTKdata) {
+  if(buff) {
     switch (buff[0])
     {
       case 'A':
@@ -578,16 +549,11 @@ void XDRGTKRoutine() {
         break;
 
       case 'C':
-        if (afscreen || advancedRDS) {
-          BuildDisplay();
-          SelectBand();
-        }
         byte scanmethod;
         scanmethod = atol(buff + 1);
 
         if (band < BAND_GAP) {
           stepsize = 0;
-          ShowStepSize();
         }
 
         if (scanmethod == 1) {
@@ -651,8 +617,8 @@ void XDRGTKRoutine() {
           EQset = 0;
           DataPrint("G11\n");
         }
-        updateiMS();
-        updateEQ();
+        radio.setiMS(iMSset==0);
+        radio.setEQ(EQset==0);
         break;
 
       case 'H':
@@ -660,30 +626,17 @@ void XDRGTKRoutine() {
         autosq_read = atol(buff + 1);
         if (autosq_read == 0) {
           autosquelch = false;
-          DataPrint("H0\n");
         } else if (autosq_read == 1) {
           autosquelch = true;
-          DataPrint("H1\n");
         } else {
           autosquelch = !autosquelch;
         }
 
         if (autosquelch) {
           DataPrint("H1\n");
-          if (!screenmute) {
-            tftPrint(ALEFT, "SQ:", 212, 145, ActiveColor, ActiveColorSmooth, 16);
-            showAutoSquelch(1);
-          }
         } else {
           DataPrint("H0\n");
-          if (!screenmute) {
-            if (!usesquelch) {
-              tftPrint(ALEFT, "SQ:", 212, 145, BackgroundColor, BackgroundColor, 16);
-              showAutoSquelch(0);
-            } else {
-              Squelch = -150;
-            }
-          }
+          if (usesquelch) Squelch = -150;
         }
         break;
 
@@ -782,10 +735,6 @@ void XDRGTKRoutine() {
         if (freqtemp >= LWLowEdgeSet && freqtemp <= LWHighEdgeSet) {
           frequency_LW = freqtemp;
           frequency_AM = freqtemp;
-          if (afscreen || advancedRDS) {
-            BuildDisplay();
-            SelectBand();
-          }
           if (band != BAND_LW) {
             band = BAND_LW;
             SelectBand();
@@ -795,10 +744,6 @@ void XDRGTKRoutine() {
         } else if (freqtemp >= MWLowEdgeSet && freqtemp <= MWHighEdgeSet) {
           frequency_AM = freqtemp;
           frequency_MW = freqtemp;
-          if (afscreen || advancedRDS) {
-            BuildDisplay();
-            SelectBand();
-          }
           if (band != BAND_MW) {
             band = BAND_MW;
             SelectBand();
@@ -808,10 +753,6 @@ void XDRGTKRoutine() {
         } else if (freqtemp >= SWLowEdgeSet && freqtemp <= SWHighEdgeSet) {
           frequency_SW = freqtemp;
           frequency_AM = freqtemp;
-          if (afscreen || advancedRDS) {
-            BuildDisplay();
-            SelectBand();
-          }
           if (band != BAND_SW) {
             band = BAND_SW;
             SelectBand();
@@ -820,10 +761,6 @@ void XDRGTKRoutine() {
           radio.SetFreqAM(frequency_SW);
         } else if (freqtemp >= LowEdgeOIRTSet * 10 && freqtemp <= HighEdgeOIRTSet * 10) {
           frequency_OIRT = freqtemp / 10;
-          if (afscreen || advancedRDS) {
-            BuildDisplay();
-            SelectBand();
-          }
           if (band != BAND_OIRT) {
             band = BAND_OIRT;
             SelectBand();
@@ -832,10 +769,6 @@ void XDRGTKRoutine() {
           radio.SetFreq(frequency_OIRT, freqtemp % 10);
         } else if (freqtemp >= FREQ_FM_LOW_EDGE_MIN * 10 && freqtemp <= FREQ_FM_HIGH_EDGE_MAX * 10) {
           frequency = freqtemp / 10;
-          if (afscreen || advancedRDS) {
-            BuildDisplay();
-            SelectBand();
-          }
           if (band != BAND_FM) {
             band = BAND_FM;
             SelectBand();
@@ -934,12 +867,6 @@ void XDRGTKRoutine() {
 
           case '\0':
             radio.setMute();
-            if (!screenmute) drawIcon(249, 4, Speaker, 28, 24, PrimaryColor);
-            if (!screenmute) {
-              tft.drawRoundRect(10, 30, 300, 170, 5, ActiveColor);
-              tft.fillRoundRect(12, 32, 296, 166, 5, BackgroundColor);
-              tftPrint(ACENTER, textUI(34), 160, 100, ActiveColor, ActiveColorSmooth, 28);
-            }
 
             if (scanner_step == 0) scanner_step = 1;
             DataPrint("U");
@@ -972,14 +899,12 @@ void XDRGTKRoutine() {
             else if (bandold > BAND_GAP) radio.SetFreqAM(frequency_AM);
             else radio.SetFreq(frequencyold);
             band = bandold;
-            BuildDisplay();
             SelectBand();
             BWset = BWsetRecall;
             doBW();
             XDRScan = false;
             if (!XDRMute) {
               radio.setUnMute();
-              if (!screenmute) drawIcon(249, 4, Speaker, 28, 24, GreyoutColor);
               radio.setVolume(VolSet);
             }
             break;
@@ -1024,12 +949,10 @@ void XDRGTKRoutine() {
         if (xdrvol == 0) {
           VolSet = 0;
           radio.setMute();
-          if (!screenmute) drawIcon(249, 4, Speaker, 28, 24, PrimaryColor);
           XDRMute = true;
           SQ = true;
         } else {
           radio.setUnMute();
-          if (!screenmute) drawIcon(249, 4, Speaker, 28, 24, GreyoutColor);
           // VolSet is the volume in dB that the menu shows and stores: keep it equal to the level applied
           VolSet = (xdrvol - 40) / 10;
           if (VolSet > VOL_MAX) VolSet = VOL_MAX;
@@ -1050,16 +973,15 @@ void XDRGTKRoutine() {
           DataPrint("T" + String(frequency_AM) + "\n");
         }
         if (StereoToggle) DataPrint("B0\n"); else DataPrint("B1\n");
-        if (XDRGTKMuteScreen) MuteScreen(1);
         break;
 
       case 'X':
-        XDRGTKTCP = false;
-        XDRGTKUSB = false;
+        if(buff==tcpLines.line) XDRGTKTCP=false;
+        else XDRGTKUSB=false;
+        if(XDRGTKTCP || XDRGTKUSB) break;
         store = true;
         XDRMute = false;
         radio.setUnMute();
-        if (!screenmute) drawIcon(249, 4, Speaker, 28, 24, GreyoutColor);
         VolSet = EEPROM.readByte(EE_BYTE_VOLSET);
         LowLevelSet = EEPROM.readByte(EE_BYTE_LOWLEVELSET);
         softmuteam = EEPROM.readByte(EE_BYTE_SOFTMUTEAM);
@@ -1078,7 +1000,6 @@ void XDRGTKRoutine() {
             doStereoToggle();
           }
           if (tunemode == TUNE_MAN) stepsize = EEPROM.readByte(EE_BYTE_STEPSIZE); else stepsize = 0;
-          if (!screenmute) ShowStepSize();
           radio.setDeemphasis(fmdeemphasis);
           if (band < BAND_GAP) radio.setAGC(fmagc); else radio.setAMAGC(amagc);
           BWsetFM = EEPROM.readByte(EE_BYTE_BWSET_FM);
@@ -1087,7 +1008,6 @@ void XDRGTKRoutine() {
           doBW();
         }
         if (!usesquelch) radio.setUnMute();
-        if (XDRGTKMuteScreen) MuteScreen(0);
         break;
 
       case 'Z':
@@ -1113,23 +1033,13 @@ void XDRGTKRoutine() {
         DataPrint("Z" + String(ANT) + "\n");
         break;
     }
-    XDRGTKdata = false;
   }
 
-  if (millis() >= signalstatustimer + 66) {
-    if (band > BAND_GAP) {
-      DataPrint("Sm");
-    } else {
-      if (!StereoToggle) {
-        DataPrint("SM");
-      } else if (Stereostatus) {
-        DataPrint("Ss");
-      } else {
-        DataPrint("Sm");
-      }
-    }
-
-    DataPrint(String(((SStatus * 100) + 10875) / 1000) + "." + String(((SStatus * 100) + 10875) / 100 % 10) + "," + String(WAM / 10) + "," + String(USN / 10) + "," + String(BW) + "\n\n");
+  if (millis()-signalstatustimer >= 66) {
+    char line[64];
+    char stereo=band>BAND_GAP?'m':!StereoToggle?'M':Stereostatus?'s':'m';
+    Xdr::status(line,stereo,SStatus,WAM,USN,BW);
+    DataPrint(line);
     signalstatustimer = millis();
   }
 }
@@ -1153,17 +1063,16 @@ static unsigned long _wifiConnMs = 0;
 static uint8_t  _wifiConnRetry   = 0;
 static bool     _wifiHandlersSet = false;
 static bool     _ntpInitPending  = false;
-static const uint8_t  WIFI_MAX_RETRIES       = 3;
+
 static const unsigned long WIFI_TIMEOUT_MS   = 10000;  // 10s per attempt
 static const unsigned long WIFI_RECONNECT_MS = 30000;  // 30s between reconnect cycles
 
 static void wifiStartServices() {
+  Deepena::connected();
   Server.begin();
   Udp.begin(9031);
   if (!_wifiHandlersSet) {
-    webserver.on("/", handleRoot);
-    webserver.on("/downloadCSV", HTTP_GET, handleDownloadCSV);
-    webserver.on("/logo.png", handleLogo);
+    Deepena::routes();
     _wifiHandlersSet = true;
   }
   webserver.begin();
@@ -1171,11 +1080,18 @@ static void wifiStartServices() {
   _ntpInitPending = true;
   remoteip = IPAddress(WiFi.localIP()[0], WiFi.localIP()[1], WiFi.localIP()[2], subnetclient);
   _wifiServicesUp = true;
-  if (menu && menupage == CONNECTIVITY) BuildMenu();
 }
 
 static void wifiStopServices() {
+  Deepena::event("Services stopped");
+  _ntpInitPending = false;
   _wifiServicesUp = false;
+  // A stopped STA invalidates the TCP session. Release it before accepting
+  // a replacement, including clients still in the authentication handshake.
+  RemoteClient.stop();
+  _tcpPending="";
+  if(XDRGTKTCP && !XDRGTKUSB) XDRMute=XDRScan=false;
+  wificonnected=RDSSPYTCP=XDRGTKTCP=false;
   MDNS.end();
   Server.end();
   webserver.stop();
@@ -1183,7 +1099,6 @@ static void wifiStopServices() {
 }
 
 void tryWiFi() {
-  ResetBatteryIndicator();                                                                      // The corner shows Wi-Fi or the battery
   if (!wifi) {
     _wifiConnState = 0;
     if (_wifiServicesUp) wifiStopServices();
@@ -1200,15 +1115,16 @@ void tryWiFi() {
   WiFi.setHostname(hostname);
   WiFi.mode(WIFI_STA);
   setWiFiCountryWorldwide();
-  if (wifiStaticIP) {
-    WiFi.config(IPAddress(wifiIP), IPAddress(wifiGateway), IPAddress(wifiSubnet), IPAddress(wifiGateway));
-  } else {
-    WiFi.config(IPAddress((uint32_t)0), IPAddress((uint32_t)0), IPAddress((uint32_t)0));
-  }
+  Deepena::initNetworks();
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   WiFi.enableIPv6();
 #endif
-  WiFi.begin();
+  if (!Deepena::networks.count) {
+    Deepena::event("No Wi-Fi profiles");
+    _wifiConnState = 0;
+    return;
+  }
+  Deepena::connect(0);
   _wifiConnState  = 1;
   _wifiConnMs     = millis();
   _wifiConnRetry  = 0;
@@ -1231,9 +1147,10 @@ void wifiPoll() {
     }
 
     if (millis() - _wifiConnMs >= WIFI_TIMEOUT_MS) {
+      Deepena::event("Timeout, status", WiFi.status());
       _wifiConnRetry++;
-      if (_wifiConnRetry < WIFI_MAX_RETRIES) {
-        WiFi.begin();
+      if (_wifiConnRetry < Deepena::networks.count) {
+        Deepena::connect(_wifiConnRetry);
         _wifiConnMs = millis();
       } else {
         _wifiConnState = 0;
@@ -1248,12 +1165,15 @@ void wifiPoll() {
     return;
   }
 
-  if (_wifiServicesUp) wifiStopServices();
+  if (_wifiServicesUp) {
+    wifiStopServices();
+    _wifiConnMs = millis() - WIFI_RECONNECT_MS;
+  }
 
-  if (millis() - _wifiConnMs >= WIFI_RECONNECT_MS) {
+  if (Deepena::networks.count && millis() - _wifiConnMs >= WIFI_RECONNECT_MS) {
     WiFi.mode(WIFI_STA);
     setWiFiCountryWorldwide();
-    WiFi.begin();
+    Deepena::connect(0);
     _wifiConnState = 1;
     _wifiConnMs    = millis();
     _wifiConnRetry = 0;

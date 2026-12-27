@@ -1,5 +1,6 @@
+#include "deepena.h"
 #include "NTPupdate.h"
-#include "rtc_rx8010.h"
+#include "radio_clock.h"
 
 static WiFiUDP ntpUdp;                 // Own socket, so NTP replies and control-protocol packets on port 9031 never get mixed up
 static bool    ntpUdpStarted = false;
@@ -35,8 +36,8 @@ unsigned long ntpInterval() {
 }
 
 static void ntpFailed() {
+  Deepena::event("NTP failed");
   NTPupdated = false;
-  radio.rds.ctupdate = true;
   if (_ntpFailures < 255) _ntpFailures++;
 }
 
@@ -86,12 +87,14 @@ void ntpPoll() {
 
     time_t currentTime = (time_t)(secsSince1900 - 2208988800ULL);      // Seconds from 1900 to 1970
 
-    rtc.setTime(currentTime);
-    struct tm *t = localtime(&currentTime);
-    rx8010_setTime(t);
-    rtcset = true;
+    if ((packetBuffer[0]&7)!=4 || (packetBuffer[0]>>6)==3 || !packetBuffer[1] ||
+        packetBuffer[1]>15 || currentTime<1704067200) { _ntpState=0; ntpFailed(); return; }
+    uint32_t fraction=(uint32_t(packetBuffer[44])<<24)|(uint32_t(packetBuffer[45])<<16)|
+                      (uint32_t(packetBuffer[46])<<8)|packetBuffer[47];
+    uint32_t us=(uint64_t(fraction)*1000000ULL)>>32;
+    RadioClock::network(currentTime,us+(millis()-_ntpSendMs)*500);
+    Deepena::event("NTP synchronized");
     NTPupdated = true;
-    radio.rds.ctupdate = false;
     _ntpFailures = 0;
     _ntpState = 0;
     return;

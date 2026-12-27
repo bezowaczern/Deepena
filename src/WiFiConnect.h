@@ -85,6 +85,9 @@ public:
   uint32_t getSubnetMask();
 
   // Blocks until configured or cancelled; cancelPin is a button (active LOW) that cancels, -1 for none
+  void preparePortal();
+  const char *apPassword() const { return _apPassword; }
+  const char *apName() const { return _apName; }
   boolean startConfigurationPortal(int8_t cancelPin = -1);
 
 private:
@@ -109,6 +112,8 @@ private:
   std::unique_ptr<WebServer> server;
 
   char _apName[33];
+  char _apPassword[9] = {};
+  String _token;
 
   void setAPName();
 
@@ -117,8 +122,8 @@ private:
   void handleRoot();
   void handleWifi();
   void handleScan();
+  bool saveProfile();
   void handleWifiSave();
-  void handleLogo();
   void handleNotFound();
   void beginPage();
   void sendPart(String &page);

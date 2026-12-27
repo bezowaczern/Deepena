@@ -1,0 +1,51 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const script=fs.readFileSync('src/control_page.h','utf8').split('// Guide format')[1].split('el(\'guideUpdate\').onclick')[0];
+const elements={},el=id=>elements[id]??={value:'',replaceChildren(...kids){this.kids=kids}};
+const context={el,TextEncoder,TextDecoder,assert,document:{createElement:()=>({replaceChildren(...kids){this.kids=kids}})},
+  data:process.argv[2]?new Uint8Array(fs.readFileSync(process.argv[2])).buffer:null,console};
+vm.runInNewContext('// Guide format'+script+`
+languages.set('PL','Polish');
+const e={freq:225,start:240,end:300,days:31,name:'Test',rule:0,lang:'PL',src:3};
+const merged=[e,{...e,src:2,lang:'English'}];
+guideSeason='B26';
+const night={...e,start:1380,end:90,days:1};
+assert(guideMatch(night,89,new Date('2026-12-29'),1));
+assert(!guideMatch(night,90,new Date('2026-12-29'),1));
+assert(!guideMatch(night,1,new Date('2026-12-28'),0));
+assert(!guideMatch(e,240,new Date('2026-09-01'),-1));
+assert(guideMatch({...e,rule:12,days:25},240,new Date('2026-12-25'),-1));
+assert(!guideMatch({...e,rule:12,days:25},240,new Date('2026-12-26'),-1));
+assert(guideMatch({...e,rule:13,days:64},240,new Date('2026-12-06'),-1));
+assert(!guideMatch({...e,rule:13,days:64},240,new Date('2026-12-13'),-1));
+broadcasts=merged;
+Object.entries({Name:'test',Lang:'polish',Day:'0',Time:'04:00',Date:'2026-12-28',Freq:'225',Band:'LW',Source:'3'}).forEach(([k,v])=>el('guide'+k).value=v);
+guideRender();assert.equal(el('guideRows').kids.length,1);
+el('guideClear').onclick();
+broadcasts=Array.from({length:41},(_,i)=>({...e,freq:1000+i,name:'Shannon'}));
+el('guideName').value='shannon';
+guideRender();
+assert.equal(guideTotal,3);
+assert(el('guidePrev').hidden&&!el('guideNext').hidden);
+el('guideNext').onclick();
+assert.match(el('guideCount').textContent,/strona 2 . 3/);
+assert(!el('guidePrev').hidden&&!el('guideNext').hidden);
+el('guideNext').onclick();
+assert.equal(el('guideRows').kids.length,1);
+assert(el('guideNext').hidden);
+el('guidePrev').onclick();
+assert(el('guideRows').kids[0].kids[0].textContent.startsWith('1020 kHz'));
+el('guideName').value='absent';
+guideRender();
+assert.equal(guideTotal,0);
+assert(el('guideNext').hidden&&el('guidePrev').hidden);
+if(data){
+  const rows=readGuide(data);
+  assert(rows.some(r=>r.src===1)&&rows.some(r=>r.src===2)&&rows.some(r=>r.src===3));
+  assert(rows.every((r,i)=>r.name&&r.lang!=null&&(!i||r.freq>=rows[i-1].freq)));
+  broadcasts=rows;
+  el('guideName').value='shannon';
+  guideRender();
+  assert.equal(guideResults.length,rows.filter(r=>/shannon/i.test(r.name)).length);
+  console.log('Guide OK',rows.length,'rows',rows.filter(r=>r.src===3).length,'shared');
+}
+`,context);

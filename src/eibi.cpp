@@ -1,19 +1,26 @@
+#include "ui_language.h"
 #include "eibi.h"
-#include "gui.h"
-#include "comms.h"
-#include "NTPupdate.h"
-#include "constants.h"
+#include "am_directory.h"
+namespace AMDirectory {
+const Station stations[]={
+#include "am_stations.inc"
+};
+const unsigned size=sizeof(stations)/sizeof(stations[0]);
+}
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <memory>
+#include "ndxc_ca.h"
 #include <FS.h>
 using fs::FS;
 #include <SPIFFS.h>
 #include <lwip/dns.h>
 
+#include "schedule_merge.h"
 #define EIBI_FILE "/eibi.bin"
 #define EIBI_TEMP "/eibi.tmp"
 #define EIBI_HOST "eibispace.de"
 #define EIBI_PATH "/dx/eibi.txt"
-#define EIBI_MIN_FREE 120000UL    // bytes needed in SPIFFS before a download is started
 #define EIBI_MAX_SHOWN 8          // stations kept for one frequency
 #define EIBI_CYCLE_MS 4000        // time each station is shown when several are on air
 #define EIBI_SETTLE_MS 300        // wait after a frequency change before looking it up
@@ -22,32 +29,10 @@ using fs::FS;
 // A string table is uint16_t offsets[count] followed by the zero terminated strings;
 // the offsets are relative to the start of the table.
 
-struct __attribute__((packed)) EibiRecord {    // 11 bytes
-  uint16_t freq;        // kHz
-  uint16_t name;        // station table index
-  uint32_t packed;      // start minute (11 bits) | end minute << 11 (11 bits) | days << 22 (7 bits, bit 0 = Monday) | lang high bits << 29
-  uint8_t itu;
-  uint8_t lang;         // language table index, low 8 bits
-  uint8_t tgt;
-};
-
-struct __attribute__((packed)) EibiTrailer {
-  char magic[4];        // "EIBI"
-  uint8_t version;
-  uint8_t reserved;
-  uint16_t counts[4];   // stations, itu, lang, target
-  uint32_t records;
-  uint32_t tables[4];   // file offset of each string table
-  char season[8];       // "B26"
-  char updated[16];     // "Dec 05, 2026"
-};
-
-enum { TBL_NAME, TBL_ITU, TBL_LANG, TBL_TGT };
-
 struct EibiEntry {      // one broadcast as shown on the screen
   char name[24];
   char itu[4];
-  char lang[6];
+  char lang[32];
   char tgt[4];
   uint16_t start;
   uint16_t end;
@@ -58,15 +43,10 @@ static bool eibiPresent = false;
 static String eibiSeason = "--";
 static String eibiUpdated = "";
 static bool eibiDirty = true;
-static bool eibiDrawn = false;                     // station info is on the screen
-static byte eibiError = 0;
+
 static String eibiDetail = "";
 String EibiErrorDetail() { return eibiDetail; }
 
-// Download failure codes: 1 no WiFi, 2 not enough free space, 3 out of memory, 4 name not resolved,
-// 5 bad HTTP reply, 6 cannot create the file, 7 transfer incomplete, 8 write error or no records,
-// 9 rename failed, 10 stored file unreadable, 11 TCP connection refused or timed out
-byte EibiLastError() { return eibiError; }
 unsigned long EibiFreeBytes() { return SPIFFS.totalBytes() - SPIFFS.usedBytes(); }
 
 static inline uint16_t recStart(const EibiRecord &r) { return r.packed & 0x7FF; }
@@ -78,8 +58,15 @@ static bool readTrailer(fs::File &f, EibiTrailer &t) {
   if (f.size() < sizeof(EibiTrailer) + sizeof(EibiRecord)) return false;
   if (!f.seek(f.size() - sizeof(EibiTrailer))) return false;
   if (f.read((uint8_t*)&t, sizeof(t)) != sizeof(t)) return false;
-  if (memcmp(t.magic, "EIBI", 4) != 0 || t.version != 1) return false;
-  if (t.records * sizeof(EibiRecord) > f.size()) return false;
+  if (memcmp(t.magic,"EIBI",4) || (t.version!=1 && t.version!=2)) return false;
+  unsigned size=t.version==2?10:11;
+  uint32_t end=f.size()-sizeof(t);
+  if(!t.records || t.records>end/size || t.tables[0]!=t.records*size ||
+     t.counts[0]>2048 || t.counts[1]>255 || t.counts[2]>(t.version==2?1024:2048)) return false;
+  for(int j=0;j<4;j++) {
+    uint32_t stop=j==3?end:t.tables[j+1];
+    if(stop>end || t.tables[j]>stop || 2u*t.counts[j]>stop-t.tables[j]) return false;
+  }
   return true;
 }
 
@@ -117,20 +104,6 @@ String EibiUpdated() {
   return eibiUpdated;
 }
 
-void EibiInvalidate() {
-  eibiDirty = true;
-  eibiDrawn = false;
-}
-
-void EibiClear() {
-  eibiDirty = true;
-  if (!eibiDrawn) return;
-  eibiDrawn = false;
-  if (screenmute) return;
-  tft.fillRect(36, 181, 173, 36, BackgroundColor);
-  tft.fillRect(36, 219, 275, 20, BackgroundColor);
-}
-
 static bool readString(fs::File &f, uint32_t table, uint16_t count, uint16_t index, char *out, size_t size) {
   out[0] = 0;
   if (index >= count) return false;
@@ -142,23 +115,25 @@ static bool readString(fs::File &f, uint32_t table, uint16_t count, uint16_t ind
   return true;
 }
 
-static bool readRecord(fs::File &f, uint32_t index, EibiRecord &r) {
-  return f.seek(index * sizeof(EibiRecord)) && f.read((uint8_t*)&r, sizeof(r)) == sizeof(r);
-}
-
-static bool onAir(const EibiRecord &r, int minute, int dow) {
-  if (minute < 0) return true;                                      // no valid clock: show everything
-  uint16_t s = recStart(r), e = recEnd(r);
-  uint8_t days = recDays(r);
-  bool today = days & (1 << dow);
-  if (s == 0 && e >= 1440) return today;
-  if (s <= e) return today && minute >= s && minute < e;
-  if (today && minute >= s) return true;                            // runs past midnight, started today
-  return (days & (1 << ((dow + 6) % 7))) && minute < e;             // started yesterday
+// v2 omits the unused target index. The top frequency and language
+// bits store source flags (EiBi 1, Aoki 2). Expand backwards in place.
+static bool readRows(fs::File &f,const EibiTrailer &t,uint32_t index,EibiRecord *out,unsigned n=1) {
+  unsigned size=t.version==2?10:11;
+  auto bytes=reinterpret_cast<uint8_t*>(out);
+  if((f.position()!=index*size && !f.seek(index*size)) || f.read(bytes,size*n)!=size*n) return false;
+  if(t.version==2) while(n) {
+    --n;
+    auto &r=out[n];
+    memmove(&r,bytes+size*n,size);
+    r.tgt=(r.freq>>15)|((r.packed>>31)<<1);
+    r.freq&=32767;
+    r.packed&=0x7fffffff;
+  }
+  return true;
 }
 
 // Collect the stations on the given frequency that are on air now. Returns the count.
-static byte lookup(uint16_t freq, int minute, int dow, EibiEntry *out) {
+static byte lookup(uint16_t freq, int minute, int day, EibiEntry *out) {
   fs::File f = SPIFFS.open(EIBI_FILE, "r");
   if (!f) return 0;
   EibiTrailer t;
@@ -168,16 +143,16 @@ static byte lookup(uint16_t freq, int minute, int dow, EibiEntry *out) {
   EibiRecord r;
   while (lo < hi) {
     uint32_t mid = (lo + hi) / 2;
-    if (!readRecord(f, mid, r)) { f.close(); return 0; }
+    if (!readRows(f,t,mid,&r)) { f.close(); return 0; }
     if (r.freq < freq) lo = mid + 1; else hi = mid;
   }
 
   byte count = 0;
   for (uint32_t i = lo; i < t.records && count < EIBI_MAX_SHOWN; i++) {
-    if (!readRecord(f, i, r) || r.freq != freq) break;
-    if (!onAir(r, minute, dow)) continue;
+    if (!readRows(f,t,i,&r) || r.freq != freq) break;
+    if(!ScheduleRules::matches(recStart(r),recEnd(r),recDays(r),r.name>>11,minute,day,-1,eibiSeason.c_str())) continue;
     EibiEntry &e = out[count];
-    readString(f, t.tables[TBL_NAME], t.counts[TBL_NAME], r.name, e.name, sizeof(e.name));
+    readString(f, t.tables[TBL_NAME], t.counts[TBL_NAME], r.name&2047, e.name, sizeof(e.name));
     readString(f, t.tables[TBL_ITU], t.counts[TBL_ITU], r.itu, e.itu, sizeof(e.itu));
     readString(f, t.tables[TBL_LANG], t.counts[TBL_LANG], recLang(r), e.lang, sizeof(e.lang));
     readString(f, t.tables[TBL_TGT], t.counts[TBL_TGT], r.tgt, e.tgt, sizeof(e.tgt));
@@ -200,236 +175,67 @@ static String timeWindow(uint16_t start, uint16_t end) {
   return twoDigits(start / 60) + twoDigits(start % 60) + "-" + twoDigits(end / 60) + twoDigits(end % 60);
 }
 
-static void drawEntry(const EibiEntry *e, byte index, byte count) {
-  eibiDrawn = count > 0;
-  tft.setViewport(36, 181, 173, 36);                                // station row (PS area on FM)
-  tft.fillRect(0, 0, 173, 36, BackgroundColor);
-  if (count) {
-    tftPrint(ALEFT, String(e->name), 0, 0, RDSColor, RDSColorSmooth, 16);
-    String line = timeWindow(e->start, e->end) + " UTC";
-    if (count > 1) line += "  " + String(index + 1) + "/" + String(count);
-    tftPrint(ALEFT, line, 0, 18, PrimaryColor, PrimaryColorSmooth, 16);
-  }
-  tft.resetViewport();
 
-  tft.setViewport(36, 219, 275, 20);                                // radiotext row on FM
-  tft.fillRect(0, 0, 275, 20, BackgroundColor);
-  if (count) {
-    String line = String(e->itu);
-    if (e->lang[0]) line += "  Lang: " + String(e->lang);
-    if (e->tgt[0]) line += "  Target: " + String(e->tgt);
-    tftPrint(ALEFT, line, 0, 1, RDSColor, RDSColorSmooth, 16);
-  }
-  tft.resetViewport();
+static String stationName, stationInfo;
+String EibiName() { return stationName; }
+String EibiInfo() { return stationInfo; }
+
+static String language(String code) {
+  code.trim();
+  if(code.length()>5) return code;
+  int space=code.lastIndexOf(' ');
+  if(space>=0) code=code.substring(space+1);
+  int comma=code.indexOf(',');
+  if(comma>0) return language(code.substring(0,comma))+" / "+language(code.substring(comma+1));
+  for (auto &item:guideLanguages) if(code.equalsIgnoreCase(item.code)) return item.name;
+  return code.length()>3?code:String();
 }
 
-void EibiShow() {
-  static EibiEntry shown[EIBI_MAX_SHOWN];
-  static unsigned int shownFreq = 0;
-  static int shownMinute = -2;
-  static byte count = 0, index = 0;
-  static unsigned long cycleTimer = 0, changeTimer = 0;
-  static bool pending = false;
-
-  if (!EibiAvailable() || band == BAND_AIR) return;
-
-  // The text of a memory channel always goes first. AM has no RDS, so a name here is the one of the memory:
-  // EiBi stays away from the same place, and takes the screen again when the text is gone
-  if (radio.trimTrailingSpaces(radio.rds.stationName).length() > 0) {
-    if (eibiDrawn) {
-      EibiClear();
-      PSold = "";                                                   // showPS() draws the memory text again
+void EibiTune(uint16_t khz,bool synced) {
+  static EibiEntry entries[EIBI_MAX_SHOWN];
+  static uint16_t freq;
+  static uint32_t changed,cycle;
+  static int32_t minute=-2;
+  static byte count,index;
+  if(freq!=khz) {
+    freq=khz;
+    changed=millis();
+    eibiDirty=true;
+    stationName=stationInfo="";
+  }
+  if(!khz || millis()-changed<EIBI_SETTLE_MS) return;
+  int32_t now=synced?time(nullptr)/60:-1;
+  if(eibiDirty || now!=minute) {
+    minute=now;
+    count=EibiAvailable()?lookup(freq,now<0?-1:now%1440,now<0?0:now/1440,entries):0;
+    index=0;
+    eibiDirty=false;
+  } else if(count>1 && millis()-cycle>=EIBI_CYCLE_MS) index=(index+1)%count;
+  else return;
+  cycle=millis();
+  stationName=stationInfo="";
+  if(!count) {
+    // Don't identify one transmitter as the only station on a shared channel.
+    for(unsigned i=0;i<AMDirectory::size;i++) {
+      auto &tx=AMDirectory::stations[i];
+      if(tx.khz>freq) break;
+      if(tx.khz!=freq) continue;
+      stationName=tx.name;
+      stationInfo=tx.site;
+      if(i+1<AMDirectory::size && AMDirectory::stations[i+1].khz==freq) stationInfo+=" + more";
+      break;
     }
-    shownFreq = 0;
     return;
   }
-
-  if (frequency_AM != shownFreq) {
-    shownFreq = frequency_AM;
-    changeTimer = millis();
-    pending = true;
-    EibiClear();                                                    // Belongs to the previous frequency, and a seek may go on for long
-  }
-  if (pending && millis() - changeTimer < EIBI_SETTLE_MS) return;
-
-  int minute = -1, dow = 0;
-  if (rtcset) {
-    time_t now = rtc.getEpoch();
-    minute = (now % 86400) / 60;
-    dow = ((now / 86400) + 3) % 7;                                  // 1970-01-01 was a Thursday
-  }
-
-  if (pending || eibiDirty || minute != shownMinute) {
-    count = lookup(shownFreq, minute, dow, shown);
-    index = 0;
-    cycleTimer = millis();
-    shownMinute = minute;
-    pending = false;
-    eibiDirty = false;
-    drawEntry(shown, 0, count);
-  } else if (count > 1 && millis() - cycleTimer >= EIBI_CYCLE_MS) {
-    index = (index + 1) % count;
-    cycleTimer = millis();
-    drawEntry(&shown[index], index, count);
-  }
+  auto &e=entries[index];
+  stationName=e.name;
+  if(stationName=="BBC") stationName="BBC Radio";
+  if(stationName.length()<4) stationName="Radio "+stationName;
+  if(count>1) stationName+="  "+String(index+1)+"/"+count;
+  stationInfo=language(e.lang);
+  if(stationInfo.length()) stationInfo+="  ";
+  stationInfo+=timeWindow(e.start,e.end)+" UTC";
 }
-
-// A string table of the file while it is built during the download
-struct StringTable {
-  char *buf;
-  uint16_t *offs;
-  uint16_t used, cap, count, maxcount;
-
-  bool init(uint16_t bytes, uint16_t entries) {
-    buf = (char*)malloc(bytes);
-    offs = (uint16_t*)malloc(entries * sizeof(uint16_t));
-    used = count = 0;
-    cap = bytes;
-    maxcount = entries;
-    return buf && offs;
-  }
-  void release() {
-    free(buf); free(offs);
-    buf = nullptr; offs = nullptr;
-  }
-  int add(const char *s) {                                          // index of s, added when new
-    for (uint16_t i = 0; i < count; i++) if (strcmp(buf + offs[i], s) == 0) return i;
-    size_t len = strlen(s) + 1;
-    if (count >= maxcount || used + len > cap) return -1;
-    memcpy(buf + used, s, len);
-    offs[count] = used;
-    used += len;
-    return count++;
-  }
-  bool write(fs::File &f) const {                                   // offsets relative to the table start
-    uint16_t base = count * 2;
-    for (uint16_t i = 0; i < count; i++) {
-      uint16_t o = offs[i] + base;
-      if (f.write((uint8_t*)&o, 2) != 2) return false;
-    }
-    return f.write((uint8_t*)buf, used) == used;
-  }
-};
-
-static void copyField(const char *line, size_t len, size_t from, size_t to, char *out, size_t size) {
-  out[0] = 0;
-  if (from >= len) return;
-  if (to > len) to = len;
-  while (to > from && line[to - 1] == ' ') to--;
-  while (from < to && line[from] == ' ') from++;
-  size_t n = to - from;
-  if (n > size - 1) n = size - 1;
-  memcpy(out, line + from, n);
-  out[n] = 0;
-}
-
-// Fold Latin-1 accented letters to ASCII so the display font can show every name.
-static void foldLatin1(char *s) {
-  static const char fold[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
-  for (; *s; s++) {
-    uint8_t c = (uint8_t)*s;
-    if (c >= 0xC0) *s = fold[c - 0xC0];
-    else if (c >= 0x80) *s = '?';
-  }
-}
-
-static int parseMinutes(const char *p) {
-  for (int i = 0; i < 4; i++) if (!isdigit((unsigned char)p[i])) return -1;
-  int h = (p[0] - '0') * 10 + (p[1] - '0');
-  int m = (p[2] - '0') * 10 + (p[3] - '0');
-  if (h > 24 || m > 59) return -1;
-  return h * 60 + m;
-}
-
-// Days column: "", "Mo-Fr", "Sa,Su", "SaSu", "1-5", "246", "irr", "1.Sa", ... Unknown forms mean every day.
-static uint8_t parseDays(const char *s) {
-  static const char *names[7] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
-  static const char *months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-  for (int i = 0; i < 12; i++) if (strstr(s, months[i])) return 0x7F;   // a date, not a weekday pattern
-  uint8_t mask = 0;
-  int last = -1;
-  bool range = false;
-  while (*s) {
-    int day = -1;
-    if (s[0] >= '1' && s[0] <= '7' && s[1] != '.') { day = s[0] - '1'; s++; }
-    else if (s[0] >= '0' && s[0] <= '9') { s++; continue; }       // ordinal like "1.Sa" or a date
-    else {
-      for (int i = 0; i < 7; i++) if (strncmp(s, names[i], 2) == 0) { day = i; break; }
-      if (day >= 0) s += 2;
-      else { if (*s == '-' && last >= 0) range = true; s++; continue; }
-    }
-    if (range && last >= 0) {
-      for (int d = last; ; d = (d + 1) % 7) { mask |= 1 << d; if (d == day) break; }
-      range = false;
-    } else mask |= 1 << day;
-    last = day;
-  }
-  return mask ? mask : 0x7F;
-}
-
-// Fixed columns of eibi.txt: kHz 0, time 14, days 24, ITU 30, station 34, language 57, target 63.
-static bool parseLine(const char *line, size_t len, EibiRecord &r, StringTable *tables) {
-  if (len < 36 || !isdigit((unsigned char)line[0])) return false;
-  float khz = atof(line);
-  if (khz < 1 || khz > 65535) return false;
-  int start = parseMinutes(line + 14), end = parseMinutes(line + 19);
-  if (start < 0 || end < 0 || line[18] != '-') return false;
-
-  char days[8], itu[4], name[24], lang[6], tgt[4];
-  copyField(line, len, 24, 30, days, sizeof(days));
-  copyField(line, len, 30, 34, itu, sizeof(itu));
-  copyField(line, len, 34, 57, name, sizeof(name));
-  copyField(line, len, 57, 63, lang, sizeof(lang));
-  copyField(line, len, 63, 72, tgt, sizeof(tgt));
-  foldLatin1(name);
-  if (!name[0]) return false;
-
-  int n = tables[TBL_NAME].add(name), i = tables[TBL_ITU].add(itu), l = tables[TBL_LANG].add(lang), t = tables[TBL_TGT].add(tgt);
-  if (n < 0 || i < 0 || l < 0 || t < 0) return false;
-
-  r.freq = (uint16_t)(khz + 0.5f);
-  r.name = n;
-  r.packed = (uint32_t)start | ((uint32_t)end << 11) | ((uint32_t)parseDays(days) << 22) | ((uint32_t)(l >> 8) << 29);
-  r.itu = i;
-  r.lang = l & 0xFF;
-  r.tgt = t;
-  return true;
-}
-
-// Records are written through a small sorting window; eibi.txt is sorted apart from a few swapped neighbours.
-struct RecordWriter {
-  fs::File *file;
-  EibiRecord window[4];
-  byte held = 0;
-  uint8_t buf[sizeof(EibiRecord) * 64];
-  size_t buffered = 0;
-  uint32_t written = 0;
-  bool ok = true;
-
-  void emit(const EibiRecord &r) {
-    memcpy(buf + buffered, &r, sizeof(r));
-    buffered += sizeof(r);
-    written++;
-    if (buffered == sizeof(buf)) flushBuffer();
-  }
-  void flushBuffer() {
-    if (buffered && file->write(buf, buffered) != buffered) ok = false;
-    buffered = 0;
-  }
-  void push(const EibiRecord &r) {
-    byte pos = held;
-    while (pos > 0 && window[pos - 1].freq > r.freq) { window[pos] = window[pos - 1]; pos--; }
-    window[pos] = r;
-    held++;
-    if (held == 4) { emit(window[0]); for (byte i = 1; i < 4; i++) window[i - 1] = window[i]; held = 3; }
-  }
-  void finish() {
-    for (byte i = 0; i < held; i++) emit(window[i]);
-    held = 0;
-    flushBuffer();
-  }
-};
-
 // hostByName returns the lwIP error code on failure, which is not zero, so check the address itself.
 static IPAddress lookupOnce(const char *name) {
   IPAddress ip(0, 0, 0, 0);
@@ -476,143 +282,282 @@ static bool readHttpLine(WiFiClient &client, char *buf, size_t size, unsigned lo
   return false;
 }
 
-static void copyHeaderField(const char *line, const char *key, char *out, size_t size) {
-  const char *p = strstr(line, key);
-  if (!p) return;
-  p += strlen(key);
-  while (*p == ' ') p++;
-  size_t n = strcspn(p, " -\r");
-  if (strcmp(key, "Last update:") == 0) n = strlen(p);               // the date contains spaces
-  if (n > size - 1) n = size - 1;
-  memcpy(out, p, n);
-  out[n] = 0;
-}
-
-bool EibiDownload(void (*progress)(byte percent)) {
-  eibiError = 0;
-  eibiDetail = "heap " + String(ESP.getFreeHeap() / 1024) + "/" + String(ESP.getMaxAllocHeap() / 1024) + " KB";
-  if (WiFi.status() != WL_CONNECTED) { eibiError = 1; return false; }
-
-  eibiChecked = false;                                              // status is re-read afterwards
-  SPIFFS.remove(EIBI_FILE);                                         // no room for two schedules
-  SPIFFS.remove(EIBI_TEMP);
-  if (EibiFreeBytes() < EIBI_MIN_FREE) { eibiError = 2; return false; }
-
-  StringTable tables[4];
-  if (!tables[TBL_NAME].init(16384, 1500) || !tables[TBL_ITU].init(1024, 255) || !tables[TBL_LANG].init(2048, 2047) || !tables[TBL_TGT].init(1024, 255)) {
-    for (byte i = 0; i < 4; i++) tables[i].release();
-    eibiError = 3;
+// Both publishers supply Content-Length for HTTP/1.0 identity transfers.
+// Refuse incomplete or transformed bodies instead of publishing partial lists.
+struct ScheduleStream {
+  WiFiClient &client;
+  uint8_t bytes[768];
+  unsigned pos=0,used=0,total=0,received=0;
+  bool failed=false;
+  explicit ScheduleStream(WiFiClient &c):client(c){}
+  bool open(const char *host,const char *path) {
+    client.printf("GET %s HTTP/1.0\r\nHost: %s\r\nAccept-Encoding: identity\r\nUser-Agent: Deepena/ESP32\r\nConnection: close\r\n\r\n",path,host);
+    char header[192];
+    if(!readHttpLine(client,header,sizeof(header),12000) || strncmp(header,"HTTP/1.",7) || !strstr(header," 200 ")) return false;
+    for(int i=0;i<80;i++) {
+      if(!readHttpLine(client,header,sizeof(header),12000)) return false;
+      if(!*header) return total>4096 && total<2500000;
+      if(!strncasecmp(header,"Content-Length:",15)) total=strtoul(header+15,nullptr,10);
+      if(!strncasecmp(header,"Transfer-Encoding:",18)) return false;
+    }
     return false;
   }
-
-  bool ok = false;
-  WiFiClient client;
-  fs::File file;
-  do {
-    IPAddress host = resolveHost(EIBI_HOST);
-    if (host == IPAddress(0, 0, 0, 0)) { eibiError = 4; break; }
-    if (!client.connect(host, 80, 5000)) {
-      int err1 = errno;
-      if (!client.connect(EIBI_HOST, 80)) {
-        eibiError = 11;
-        eibiDetail = host.toString() + " e" + String(err1) + "/" + String(errno);
-        break;
+  int line(char *s,size_t size) {
+    size_t n=0;
+    for(;;) {
+      if(pos==used) {
+        if(received==total) {s[n]=0;return n?1:0;}
+        unsigned long at=millis();
+        int avail;
+        while((avail=client.available())<=0) {
+          if(!client.connected() || millis()-at>15000) {failed=true;return -1;}
+          delay(1);
+        }
+        int got=client.read(bytes,min(unsigned(sizeof(bytes)),min(unsigned(avail),total-received)));
+        if(got<=0) {failed=true;return -1;}
+        pos=0;used=got;received+=got;
       }
+      char c=bytes[pos++];
+      if(c=='\n') {s[n]=0;return 1;}
+      if(c=='\r') continue;
+      if(!c || n+1>=size) {failed=true;return -1;}
+      s[n++]=c;
     }
-    client.print("GET " EIBI_PATH " HTTP/1.0\r\nHost: " EIBI_HOST "\r\nUser-Agent: TEF6686_ESP32\r\nConnection: close\r\n\r\n");
+  }
+};
 
-    char line[128];
-    long contentLength = -1;
-    eibiError = 5;
-    if (!readHttpLine(client, line, sizeof(line), 10000) || strncmp(line, "HTTP/1.", 7) != 0 || strstr(line, " 200 ") == nullptr) break;
-    bool headersOk = false;
-    while (readHttpLine(client, line, sizeof(line), 10000)) {
-      if (line[0] == 0) { headersOk = true; break; }
-      if (strncasecmp(line, "Content-Length:", 15) == 0) contentLength = atol(line + 15);
+static bool validMerged() {
+  auto f=SPIFFS.open(EIBI_TEMP,"r");
+  EibiTrailer t;
+  if(!f || !readTrailer(f,t) || t.version!=2 || t.records<100) return false;
+  uint16_t last=0;
+  unsigned sources=0;
+  for(uint32_t i=0;i<t.records;i+=48) {
+    EibiRecord rows[48];
+    unsigned n=min(uint32_t(48),t.records-i);
+    if(!readRows(f,t,i,rows,n)) return false;
+    for(unsigned j=0;j<n;j++) {
+      auto &r=rows[j];
+      if(!r.freq || r.freq<last || !r.tgt || (r.name&2047)>=t.counts[0] ||
+         (r.name>>11)>17 || recLang(r)>=t.counts[2] || r.itu>=t.counts[1] ||
+         recStart(r)>=1440 || recEnd(r)>1440 || !recDays(r)) return false;
+      last=r.freq;
+      sources|=r.tgt;
     }
-    if (!headersOk) break;
+  }
+  return sources==3;
+}
 
-    file = SPIFFS.open(EIBI_TEMP, "w");
-    if (!file) { eibiError = 6; break; }
-    eibiError = 7;
+static bool downloadBoth(void (*progress)(byte)) {
+  if(WiFi.status()!=WL_CONNECTED) {eibiDetail="Wi-Fi offline";return false;}
+  if(time(nullptr)<1704067200) {eibiDetail="Sync UTC (NTP/RDS)";return false;}
+  progress(0);
+  WiFiClientSecure secure;
+  secure.setCACert(ndxcRoot);
+  secure.setHandshakeTimeout(15);
+  WiFiClient plain;
+  eibiDetail="Aoki HTTPS / UTC";
+  if(!secure.connect("ndxc.info",443,12000)) return false;
+  eibiDetail="Low RAM";
+  std::unique_ptr<ScheduleMerge::Merge> merge(new(std::nothrow) ScheduleMerge::Merge());
+  std::unique_ptr<ScheduleStream> e(new(std::nothrow) ScheduleStream(plain));
+  std::unique_ptr<ScheduleStream> a(new(std::nothrow) ScheduleStream(secure));
+  if(!merge || !e || !a) return false;
+  eibiDetail="EiBi HTTP";
+  IPAddress host=resolveHost(EIBI_HOST);
+  if(host==IPAddress(0,0,0,0) || !plain.connect(host,80,8000) || !e->open(EIBI_HOST,EIBI_PATH)) return false;
+  eibiDetail="Aoki HTTP";
+  if(!a->open("ndxc.info","/wordpress/wp-content/uploads/freqdb/sked.csv")) return false;
+  progress(2);
+  eibiDetail="Format / RAM";
+  if(!merge->prime(*e,*a)) return false;
+  eibiDetail="Low RAM";
+  if(ESP.getFreeHeap()<16000) return false;
+  // Keep the installed list until both feeds, the dictionary and storage
+  // have been checked. Two full lists do not fit in the 256 KiB partition.
+  eibiDetail="SPIFFS full";
+  SPIFFS.remove(EIBI_TEMP);
+  size_t need=200000,available=EibiFreeBytes();
+  if(available<need) {
+    auto old=SPIFFS.open(EIBI_FILE,"r");
+    if(!old || available+old.size()<need) return false;
+    old.close();
+    if(!SPIFFS.remove(EIBI_FILE)) return false;
+    eibiChecked=false;
+    eibiDirty=true;
+  }
+  auto file=SPIFFS.open(EIBI_TEMP,"w");
+  if(!file) return false;
+  byte last=2;
+  bool ok=merge->run(*e,*a,file,[&]() {
+    byte pct=2+95*(e->received+a->received)/(e->total+a->total);
+    if(pct!=last) {last=pct;progress(pct);delay(1);}
+  });
+  file.close();
+  plain.stop(); secure.stop();
+  if(!ok) {
+    eibiDetail=e->failed?"EiBi incomplete":a->failed?"Aoki incomplete":"Merge / SPIFFS";
+    return false;
+  }
+  merge.reset();
+  progress(98);
+  eibiDetail="Invalid schedule";
+  if(!validMerged()) return false;
+  eibiDetail="SPIFFS rename";
+  if(SPIFFS.exists(EIBI_FILE) && !SPIFFS.remove(EIBI_FILE)) return false;
+  if(!SPIFFS.rename(EIBI_TEMP,EIBI_FILE)) return false;
+  progress(100);
+  eibiDetail="";
+  return true;
+}
 
-    RecordWriter writer;
-    writer.file = &file;
-    EibiTrailer trailer;
-    memset(&trailer, 0, sizeof(trailer));
-    memcpy(trailer.magic, "EIBI", 4);
-    trailer.version = 1;
-
-    uint8_t chunk[1024];
-    size_t lineLen = 0;
-    long received = 0;
-    byte lastPercent = 255;
-    unsigned long lastData = millis();
-    bool failed = false;
-
-    while (millis() - lastData < 10000) {
-      int avail = client.available();
-      if (avail <= 0) {
-        if (!client.connected()) break;
-        delay(1);
-        continue;
-      }
-      int n = client.read(chunk, avail > (int)sizeof(chunk) ? sizeof(chunk) : avail);
-      if (n <= 0) continue;
-      lastData = millis();
-      received += n;
-      for (int i = 0; i < n; i++) {
-        char c = chunk[i];
-        if (c == '\n') {
-          line[lineLen] = 0;
-          EibiRecord r;
-          if (lineLen > 0 && parseLine(line, lineLen, r, tables)) writer.push(r);
-          else if (strncmp(line, "BC ", 3) == 0 && !trailer.season[0]) copyHeaderField(line, "BC ", trailer.season, sizeof(trailer.season));
-          else if (strstr(line, "Last update:")) copyHeaderField(line, "Last update:", trailer.updated, sizeof(trailer.updated));
-          lineLen = 0;
-        } else if (c != '\r' && lineLen < sizeof(line) - 1) line[lineLen++] = c;
-      }
-      if (!writer.ok) { failed = true; break; }
-      if (progress && contentLength > 0) {
-        byte percent = received >= contentLength ? 100 : (received * 100) / contentLength;
-        if (percent != lastPercent) { progress(percent); lastPercent = percent; }
-      }
-      if (contentLength > 0 && received >= contentLength) break;
-    }
-    client.stop();
-    if (!failed && lineLen > 0) {                                       // Last line without a trailing newline
-      line[lineLen] = 0;
-      EibiRecord r;
-      if (parseLine(line, lineLen, r, tables)) writer.push(r);
-      lineLen = 0;
-      if (!writer.ok) failed = true;
-    }
-    if (failed || (contentLength > 0 && received < contentLength)) break;
-
-    eibiError = 8;
-    writer.finish();
-    if (!writer.ok || writer.written < 100) break;
-    trailer.records = writer.written;
-    bool tablesOk = true;
-    for (byte i = 0; i < 4; i++) {
-      trailer.tables[i] = file.position();
-      trailer.counts[i] = tables[i].count;
-      if (!tables[i].write(file)) { tablesOk = false; break; }
-    }
-    if (!tablesOk) break;
-    if (file.write((uint8_t*)&trailer, sizeof(trailer)) != sizeof(trailer)) break;
-    ok = true;
-    eibiError = 0;
-  } while (false);
-
-  if (file) file.close();
-  client.stop();
-  for (byte i = 0; i < 4; i++) tables[i].release();
-
-  if (ok && !SPIFFS.rename(EIBI_TEMP, EIBI_FILE)) { ok = false; eibiError = 9; }
-  if (!ok) SPIFFS.remove(EIBI_TEMP);
+bool UpdateSchedule(void (*progress)(byte)) {
+  bool ok=downloadBoth(progress);
+  if(!ok && SPIFFS.exists(EIBI_TEMP)) SPIFFS.remove(EIBI_TEMP);
   refreshStatus();
-  eibiDirty = true;
-  if (ok && !eibiPresent) { ok = false; eibiError = 10; }
-  return ok;
+  eibiDirty=true;
+  return ok && eibiPresent;
+}
+
+// Scan a small chunk per UI iteration. Never load the station list into RAM.
+#include "guide_index.h"
+namespace Guide {
+Filter filter;
+Result hits[5];
+int count,page,pages;
+bool scanning,directory;
+String message;
+static fs::File file;
+static EibiTrailer trailer;
+static Index results;
+static Dictionary dict;
+static uint32_t cursor;
+static byte matchName[256],matchLang[256];
+static int table;
+static bool loading;
+static String nameKey,langKey;
+
+void close() {
+  file.close();
+  results.bits.reset();
+  count=page=pages=0;
+  scanning=false;
+}
+static void fail(const char *reason) {
+  close();
+  message=reason;
+}
+void begin() {
+  close();
+  nameKey=filter.name; nameKey.trim();
+  langKey=filter.lang; langKey.trim();
+  if(!directory) {
+    if(!EibiAvailable()) return fail(UI::tr("No EiBi - update","Pobierz EiBi + Aoki"));
+    file=SPIFFS.open(EIBI_FILE,"r");
+    if(!file || !readTrailer(file,trailer)) return fail(UI::tr("Read error","Błąd odczytu"));
+  }
+  if(!results.init(directory?AMDirectory::size:trailer.records)) return fail(UI::tr("Low memory","Brak pamięci"));
+  cursor=0;
+  memset(matchName,0,sizeof(matchName));
+  memset(matchLang,0,sizeof(matchLang));
+  table=0;
+  dict=Dictionary{};
+  loading=false;
+  message=UI::tr("Searching...","Szukanie...");
+  scanning=true;
+}
+
+void showPage(int number) {
+  if(number<0 || number>=pages) return;
+  page=number;
+  count=0;
+  scanning=loading=true;
+  message=UI::tr("Loading...","Wczytywanie...");
+}
+static void finish() {
+  if(!results.total) return fail(UI::tr("No matches   0/0","Brak wyników   0/0"));
+  pages=(results.total+4)/5;
+  showPage(0);
+}
+static void loadHit() {
+  uint32_t row=results.locate(page*5+count);
+  if(row>=results.size) return fail(UI::tr("Index error","Błąd indeksu"));
+  Result &hit=hits[count];
+  if(directory) {
+    auto &tx=AMDirectory::stations[row];
+    hit={tx.khz,String(tx.khz)+" "+tx.name+" / "+tx.site};
+  } else {
+    EibiRecord r;
+    char text[64];
+    if(!readRows(file,trailer,row,&r) ||
+       !readString(file,trailer.tables[0],trailer.counts[0],r.name&2047,text,sizeof(text))) return fail(UI::tr("Read error","Błąd odczytu"));
+    String source=trailer.version==1?"E":r.tgt==3?"E+A":r.tgt==2?"A":"E";
+    hit.freq=r.freq;
+    hit.label=String(r.freq)+" "+source+" "+String(text);
+    if(!readString(file,trailer.tables[2],trailer.counts[2],recLang(r),text,sizeof(text))) return fail(UI::tr("Read error","Błąd odczytu"));
+    hit.label+=" "+timeWindow(recStart(r),recEnd(r))+" "+language(text);
+  }
+  if(++count==5 || page*5+count==results.total) {
+    scanning=false;
+    message=String(directory?"LW/MW  ":"EiBi+Aoki  ")+(page+1)+"/"+pages+" ("+results.total+")";
+  }
+}
+static void scanTable() {
+  const String &key=table==0?nameKey:langKey;
+  if(key.length()) {
+    byte *bits=table==0?matchName:matchLang;
+    unsigned limit=trailer.counts[table];
+    auto match=[&](const char *s) {
+      return contains(s,key.c_str()) || (table==2 && contains(language(s).c_str(),key.c_str()));
+    };
+    if(trailer.version==1) {
+      // Older files may use arbitrary offsets.
+      char text[64];
+      for(int n=0;n<8 && dict.id<limit;++n) {
+        if(!readString(file,trailer.tables[table],limit,dict.id,text,sizeof(text))) return fail(UI::tr("Read error","Błąd odczytu"));
+        dict.consume((byte*)text,strlen(text)+1,limit,bits,match);
+      }
+    } else if(limit) {
+      if(!dict.id && !dict.used && !file.seek(trailer.tables[table]+2*limit)) return fail(UI::tr("Read error","Błąd odczytu"));
+      uint32_t pos=file.position(),end=trailer.tables[table+1];
+      if(pos>=end) return fail(UI::tr("Read error","Błąd odczytu"));
+      byte buf[1024];
+      unsigned n=min(uint32_t(table==0?sizeof(buf):128),end-pos);
+      if(file.read(buf,n)!=n) return fail(UI::tr("Read error","Błąd odczytu"));
+      dict.consume(buf,n,limit,bits,match);
+    }
+    if(dict.id<limit) return;
+    if(!dict.any) return finish();
+  }
+  table+=2;
+  dict=Dictionary{};
+}
+void step() {
+  if(!scanning) return;
+  if(loading) return loadHit();
+  if(directory) {
+    for(int j=0;j<48 && cursor<results.size;++j,++cursor) {
+      auto &tx=AMDirectory::stations[cursor];
+      if((filter.freq && filter.freq!=tx.khz) || (filter.band && filter.band!=(tx.khz<520?1:2))) continue;
+      if(!contains(tx.name,nameKey.c_str()) && !contains(tx.site,nameKey.c_str())) continue;
+      if(contains(tx.language,langKey.c_str())) results.add(cursor);
+    }
+  } else {
+    if(table<4) return scanTable();
+    EibiRecord rows[128];
+    unsigned n=min(uint32_t(128),results.size-cursor);
+    if(!readRows(file,trailer,cursor,rows,n)) return fail(UI::tr("Read error","Błąd odczytu"));
+    for(unsigned j=0;j<n;++j,++cursor) {
+      auto &r=rows[j];
+      if(filter.freq && r.freq>filter.freq) return finish();
+      int name=r.name&2047,lang=recLang(r);
+      if(name>=trailer.counts[0] || lang>=trailer.counts[2]) continue;
+      if(nameKey.length() && !(matchName[name/8]&(1<<(name%8)))) continue;
+      if(langKey.length() && !(matchLang[lang/8]&(1<<(lang%8)))) continue;
+      if((filter.freq && filter.freq!=r.freq) || (filter.band && filter.band!=(r.freq<520?1:r.freq<1800?2:3))) continue;
+      if(ScheduleRules::matches(recStart(r),recEnd(r),recDays(r),r.name>>11,filter.minute,filter.day,filter.weekday,eibiSeason.c_str())) results.add(cursor);
+    }
+  }
+  if(cursor==results.size) finish();
+}
 }
