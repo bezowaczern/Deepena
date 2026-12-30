@@ -4,18 +4,18 @@
 namespace Spectrum {
 constexpr int points=151;
 struct Range {
-  int first,step;
+  int first=0,step=1,last=points-1;
   int at(int i) const {return first+step*i;}
   int index(int k) const {
     int i=(k-first+step/2)/step;
-    return i<0?0:i>=points?points-1:i;
+    return i<0?0:i>last?last:i;
   }
   void set(int centre,int low,int high,int spacing) {
     step=spacing;
-    if((points-1)*step>high-low) step=(high-low)/(points-1);
+    if(last*step>high-low) step=(high-low)/last;
     if(step<1) step=1;
-    first=centre-(points/2)*step;
-    if(at(points-1)>high) first=high-step*(points-1);
+    first=centre-(last/2)*step;
+    if(at(last)>high) first=high-step*last;
     if(first<low) first=low;
   }
 };

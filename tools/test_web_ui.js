@@ -28,6 +28,13 @@ const state={hz:14074000,band:5,shortcuts:[[7074,'40 m']],bands:[[5,'SW'],[1,'FM
           logged=h.includes('response="'+response+'"')&&!req.postData();
           return route.fulfill({status:logged?200:403,body:''});
         }
+        if(url.pathname==='/api/iq'){
+          const body=new URLSearchParams(req.postData());
+          assert.equal(req.method(),'POST');
+          assert.equal(body.get('token'),state.token);
+          if(body.get('fast')==='1')return route.fulfill({status:502,body:'FA81 marker'});
+          return route.fulfill({headers:{'X-IQ':'V205 / 2000 S/s'},body:'dial_hz,t_us,amplitude_u16,phase_u16,i_est,q_est\n'+'14074000,0,10,0,10,0\n'.repeat(256)});
+        }
         if(url.pathname==='/api/state')return route.fulfill({json:state});
         if(url.pathname!=='/')return route.fulfill({status:404});
         return route.fulfill({contentType:'text/html; charset=utf-8',body:read(logged?(lang==='pl'?'control_page':'control_en'):'login_page')});
@@ -64,6 +71,14 @@ const state={hz:14074000,band:5,shortcuts:[[7074,'40 m']],bands:[[5,'SW'],[1,'FM
           assert.deepEqual(issues,[],lang+' '+width+' '+section+' '+issues.join(','));
         }
       }
+      await page.click('#goDigital');
+      await page.click('#iqBase');
+      await page.waitForSelector('#iqFile');
+      assert.equal(await page.textContent('#iqLog'),'V205 / 2000 S/s');
+      assert((await page.getAttribute('#iqFile','href')).startsWith('blob:'));
+      await page.click('#iqFast');
+      await page.waitForFunction(()=>document.querySelector('#iqLog').textContent.includes('FA81 marker'));
+      assert(await page.isHidden('#iqFile'));
       assert.deepEqual(errors,[]);
       console.log(saved||'default (en)','login + 20 layouts OK');
       await page.close();

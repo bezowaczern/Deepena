@@ -11,7 +11,7 @@ for(const [,id] of html.matchAll(/id="(\w+)"/g)) {
 }
 const state = {hz:14074000,band:5,shortcuts:[[7074,'40 m']],bands:[[5,'SW'],[1,'FM']],mode:'USB',
   modes:[[0,'AM'],[1,'USB']],widths:['1.5','2.1','2.7'],width:2,
-  ptyRegion:0,volume:-4,mute:0,vfo:0,signal:250,step:'100 Hz',station:'<test>',detail:'CQ',token:'abc'};
+  ptyRegion:0,volume:-4,mute:0,vfo:0,signal:250,step:'100 Hz',steps:['Auto','10 Hz','100 Hz'],stepIndex:2,iqCan:1,water:0,station:'<test>',detail:'CQ',token:'abc'};
 let last, poll, status=200;
 const context = {TextEncoder,TextDecoder,confirm:()=>true,prompt:()=>"Test",AbortController, URLSearchParams, setTimeout, clearTimeout,
   setInterval:cb=>poll=cb, Option:function(name,value){return {name,value}},
@@ -85,7 +85,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal(elements.ptyRegion.value,0);
   assert.equal(elements.width.value,2);
   assert.equal(elements.mode.value,1);
-  for(const [id,action,value] of [['up','move',1],['down','move',-1],['mute','mute',1],['step','step',0],['vfo','vfo',0],['volume','volume',-6],['nr','nr',9],['band','band',1],['mode','mode',0],['width','width',1],['tune','tune',144174],['shortcut','tune',7074]]) {
+  for(const [id,action,value] of [['up','move',1],['down','move',-1],['mute','mute',1],['step','step',0],['stepList','stepSet',1],['iqWater','iqWater',1],['iqWidth','iqWidth',4],['vfo','vfo',0],['volume','volume',-6],['nr','nr',9],['band','band',1],['mode','mode',0],['width','width',1],['tune','tune',144174],['shortcut','tune',7074]]) {
     if(id==='tune'){elements.khz.value=value;elements.tune.onsubmit({preventDefault(){}})}
     else if(elements[id].onclick)elements[id].onclick();
     else elements[id].onchange({target:{value}});
@@ -94,6 +94,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
     assert.equal(last.opts.method,'POST');
     assert.deepEqual(Object.fromEntries(last.opts.body),{action,value:String(value),token:'abc'});
   }
+  assert(!elements.rfWater && !elements.rfSpan);
   const key=(key,extra={})=>context.document.onkeydown({key,target:{tagName:'BODY'},preventDefault(){},...extra});
   for(const [k,action,value] of [['ArrowLeft','move',-1],['ArrowRight','move',1],['ArrowUp','volume',-3],
     ['ArrowDown','volume',-5],['s','step',0],['m','mute',1],['v','vfo',0]]) {

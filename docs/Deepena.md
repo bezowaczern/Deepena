@@ -1,14 +1,14 @@
-# Deepena 1.0.0 · Dominika SQ5NO
+# Deepena 2.0.0 · Dominika SQ5NO
 
 W **MENU → System → Language: EN** przełączysz język radia na polski. Aby wrócić do angielskiego, wybierz **MENU → System → Język: PL**. Radio zapamiętuje zmianę w NVS. Ustawienie obejmuje też portal konfiguracji Wi-Fi. Długie nazwy stacji i opisy przewijają się w obrębie pola.
 
 W przeglądarce wybierz **English** lub **Polski** na ekranie logowania albo w nagłówku panelu. Przeglądarka zapamiętuje wybór niezależnie od radia. Bez zapisanego wyboru oba interfejsy uruchamiają się po angielsku. Nazwy własne, dane z baz nadawców oraz odebrane wiadomości zachowują oryginalną pisownię.
 
-Wersja dla Deepelec DP-666 oparta na PE5PVB v300 (b44eed0). Zawiera przebudowaną akwizycję próbek i dekodery RTTY oraz PSK31. Wersja 1.0.0 zawiera eksperymentalny odbiór FT8, FT4 i FT2 i wielokanałowy dekoder CW. Identyfikator protokołu XDR pozostaje zgodny z bazą. Znak ~ przed procentem baterii oznacza ostatni zapisany odczyt, a BAT? brak wiarygodnego pomiaru.
+Wersja dla Deepelec DP-666 oparta na PE5PVB v300 (b44eed0). Zawiera przebudowaną akwizycję próbek i dekodery RTTY oraz PSK31. Wersja 2.0.0 zawiera eksperymentalny odbiór FT8, FT4 i FT2 i wielokanałowy dekoder CW. Identyfikator protokołu XDR pozostaje zgodny z bazą. Znak ~ przed procentem baterii oznacza ostatni zapisany odczyt, a BAT? brak wiarygodnego pomiaru.
 
 ## Aktualizacja na Windows, Linux i macOS
 
-Rozpakuj pełną paczkę. W Windows zainstaluj esptool poleceniem `py -3 -m pip install "esptool>=4,<6"` i uruchom `flash.bat`. W Linuksie użyj `pipx install "esptool>=4,<6"` oraz `bash flash.sh`. Procedura uruchomienia BOOT i wyboru portu jest taka sama jak na Macu.
+Pobierz [Deepena-2.0.0.zip](https://github.com/bezowaczern/Deepena/releases/download/v2.0.0/Deepena-2.0.0.zip) i rozpakuj całą paczkę. W Windows zainstaluj esptool poleceniem `py -3 -m pip install "esptool>=4,<6"` i uruchom `flash.bat`. W Linuksie użyj `pipx install "esptool>=4,<6"` oraz `bash flash.sh`. Procedura uruchomienia BOOT i wyboru portu jest taka sama jak na Macu.
 
 ### macOS
 
@@ -23,7 +23,7 @@ Skrypt jest przeznaczony do aktualizacji DP-666 z partycją aplikacji 0x10000 o 
 
 Radio uruchamia się w trybie ręcznym. Częstotliwość jest jedną liczbą w MHz, np. **14.07400 MHz**. Ostatnie miejsce odpowiada 10 Hz. Rzeczywisty krok zależy od emisji i pasma. Wskazanie dla AM lotniczego uwzględnia strojenie kanałów 8,33 kHz z rozdzielczością 100 Hz.
 
-Na ekranie głównym gałka stroi radio. Przytrzymaj MODE, aby wejść do menu. W menu obrót przesuwa zaznaczenie, MODE lub kliknięcie gałki zatwierdza wybór, BAND cofa, a BW wraca do odbioru. **Pomoc** ma cztery strony przewijane gałką. W widmie MODE uruchamia skan, przytrzymanie MODE i zwolnienie dostraja radio, BW zmienia zakres, a BAND wraca.
+Na ekranie głównym gałka stroi radio. Przytrzymaj MODE, aby wejść do menu. W menu obrót przesuwa zaznaczenie, MODE lub kliknięcie gałki zatwierdza wybór, BAND cofa, a BW wraca do odbioru. **MENU → Pomoc** (ang. **Menu → Help**) otwiera cztery strony skrótów. Przewijaj je gałką albo dotknij lewej lub prawej części ekranu. Wybierz **Powrót** lub naciśnij BAND, aby wrócić do pozycji Pomoc w głównym menu. W widmie MODE uruchamia skan, przytrzymanie MODE i zwolnienie dostraja radio, BW zmienia zakres, a BAND wraca.
 
 **System → Sprzęt** pozwala zmienić motyw, obrót o 180°, inwersję kolorów, dotyk, kierunek strojenia, liczbę zboczy na krok, obsługę kliknięcia gałki i kolejność BAND/BW. Przytrzymanie fizycznych BAND i BW przy włączaniu przywraca sterowanie trzema klawiszami bez dotyku i bez kliknięcia gałki. Odczekaj 3 s po zmianie ustawień przed wyłączeniem.
 
@@ -35,25 +35,28 @@ Na V102/V205 filtry NFM mają szerokości 3, 4, 6, 8, 10, 12,5 i 15 kHz. SAM i A
 | --- | --- | --- |
 | BAND | Zakresy i skróty pasmowe | Na FM/OIRT po 0,8 s otwiera statystyki RDS. Na pozostałych pasmach działa jak krótkie naciśnięcie. |
 | MODE | Wybór emisji poza FM/OIRT | Po 0,8 s otwiera ustawienia, również na FM/OIRT. |
-| BW | Wybór filtra, w FT historia SPOTS | Po 0,8 s zmienia krok strojenia o jedną pozycję. |
+| BW | Wybór filtra, w FT historia SPOTS | Po 0,8 s otwiera listę kroków strojenia. |
 | Gałka | MENU | Na FM/OIRT po sekundzie i zwolnieniu zapisuje wpis do dziennika. |
 
 Ekran pozostaje włączony podczas pracy. Jasność zmienisz przez **MENU → System → Light**. Do wyłączania odbiornika służy fizyczny przełącznik.
 
-Po zmianie ustawienia radio pozostaje w otwartym menu. W **Tuning → Step** każde kliknięcie zmienia krok, a zaznaczenie pozostaje na **Step**. Po ustawieniu czasu lub wpisaniu częstotliwości z menu radio wraca do odpowiedniego podmenu. **Back** cofa do poprzedniego poziomu, a **MODE** zamyka menu. Po wejściu skrótem **Back** wraca do odbioru.
+Po zmianie ustawienia radio pozostaje w otwartym menu. W **MENU → Krok** wybierz odstęp odpowiedni dla emisji. Auto przywraca siatkę kanałową radia. Lista kroków jest też w panelu WWW. Po ustawieniu czasu lub wpisaniu częstotliwości z menu radio wraca do odpowiedniego podmenu. **Back** cofa do poprzedniego poziomu, a **BW** zamyka menu. Po wejściu skrótem **Back** wraca do odbioru.
 
 | Pozycja | Funkcje |
 | --- | --- |
-| Tuning | Wpisywanie częstotliwości, krok, VFO A/B, AGC SSB i widmo RF |
+| Spectrum, Waterfall, I/Q span | Analizator RF, przełącznik i zakres wodospadu |
+| Step, Theme | Krok strojenia i motyw ekranu |
+| Tuning | Wpisywanie częstotliwości, krok, VFO A/B, AGC SSB i korekta częstotliwości |
 | Memory | Zapisywanie, przywoływanie i edycja stacji |
 | Audio | Głośność, wyciszenie, automatyczna blokada szumów i NR |
 | Decoders | Ton i wstęga CW, parametry RTTY, znak i lokator FT |
 | Broadcast | Region, stereo FM, EiBi + Aoki, obiekty LW/MW i statystyki RDS na FM/OIRT |
-| System | Zegar, Wi-Fi i dostęp WWW, jasność oraz pomiar baterii |
+| System | Zegar, Wi-Fi i dostęp WWW, jasność, pomiar baterii, sprzęt i język |
+| Help | Cztery strony pomocy dostępne bezpośrednio w ustawieniach |
 
 ### Powrót po wyłączeniu
 
-Po zmianie częstotliwości, emisji albo NR odczekaj **3 sekundy** przed wyłączeniem radia. Po odcięciu zasilania przyciskiem lub przełącznikiem radio wczyta ostatni utrwalony stan. Wcześniejsze wyłączenie może przywrócić poprzednie ustawienie. Przy pierwszym uruchomieniu wersji 1.0.0 radio korzysta ze starszych ustawień EEPROM, o ile nie ma jeszcze zapisu NVS.
+Po zmianie częstotliwości, emisji albo NR odczekaj **3 sekundy** przed wyłączeniem radia. Po odcięciu zasilania przyciskiem lub przełącznikiem radio wczyta ostatni utrwalony stan. Wcześniejsze wyłączenie może przywrócić poprzednie ustawienie. Przy pierwszym uruchomieniu wersji 2.0.0 radio korzysta ze starszych ustawień EEPROM, o ile nie ma jeszcze zapisu NVS.
 
 Po ustabilizowaniu strojenia firmware zapisuje w NVS jedną wartość 64-bitową pod kluczem danego pasma. Numer kolejny wskazuje ostatnio używane pasmo. Pozycja zawiera częstotliwość, emisję, poziom NR i sposób strojenia lotniczego AM. Zmiana strojenia nie wymaga przepisywania całego obrazu EEPROM. Sam rozruch, skanowanie i powrót do zapisanego ustawienia przed upływem trzech sekund nie wymuszają zapisu. Klient XDR może po połączeniu wybrać inną częstotliwość.
 
@@ -182,7 +185,7 @@ W **CW → BW** opcja **0.2** używa wąskiego toru poprawki TEF. **0.5 DSP** ur
 
 Dla USB/LSB zmieniono położenie pośredniej częstotliwości i połączono filtry pośredniej z ograniczeniem audio. Wartości są nominalne. Do weryfikacji użyj tego samego sygnału przy 3710 i 3714 kHz na LSB, porównaj 2,7 i 3 kHz przy stałym wzmocnieniu. Przesterowanie oraz emisje nadajnika wewnątrz odbieranego pasma mogą pozostać słyszalne.
 
-W zakresie 144–146 MHz w trybie USB 1.0.0 utrzymuje środek filtra około 1,5 kHz powyżej wskazania z odchyleniem do 50 Hz. Wykorzystuje krok 100 Hz poprawki VHF. Zmiana ma ograniczyć ton powtarzający się co 1 kHz. Wymaga sprawdzenia na odbiorniku, np. przy powolnym przestrajaniu 144,298–144,302 MHz. Dekodery zachowują własne przesunięcia.
+W zakresie 144–146 MHz w trybie USB 2.0.0 utrzymuje środek filtra około 1,5 kHz powyżej wskazania z odchyleniem do 50 Hz. Wykorzystuje krok 100 Hz poprawki VHF. Zmiana ma ograniczyć ton powtarzający się co 1 kHz. Wymaga sprawdzenia na odbiorniku, np. przy powolnym przestrajaniu 144,298–144,302 MHz. Dekodery zachowują własne przesunięcia.
 
 ### Redukcja szumów
 
@@ -190,19 +193,79 @@ Wybierz **MENU → Audio → NR** lub użyj pola przy głośności w WWW. Kolejn
 
 Na AM, SAM, USB i LSB algorytm steruje głośnością i filtrem wysokich tonów TEF6686. Maksymalne tłumienie w przerwach mowy wynosi kolejno 2, 4, 6, 7, 9, 10, 12, 14 i 15 dB. Na USB i LSB filtr ogranicza wysokie tony także przy silnej stacji. Przy przestrajaniu SSB zachowuje stan, dopóki pomiary się nie ustabilizują. W trybach FM/OIRT i NFM algorytm korzysta z pomiaru stosunku nośnej do szumu. W CW, RTTY, PSK31 i FT redukcja dotyczy głośności odsłuchu. Nie nakłada dodatkowego filtra na próbki dekodera.
 
-### Widmo RF
+### Kalibracja częstotliwości
 
-Wybierz **MENU → Tuning → Spectrum**. Radio wyciszy dźwięk i zmierzy 151 punktów w pobliżu odbieranej częstotliwości. Po zakończeniu lub przerwaniu skanu przywróci strojenie. Dotyczy to także FM/OIRT, LW, MW, KF i VHF, w tym 2 m oraz WFM. Na czas skanu przerwane jest dekodowanie. W trybach FT możesz stracić bieżącą ramkę.
+Wybierz **Menu → Strojenie → Korekta Hz**. Korekta detektora działa w SAM, USB, LSB, CW, PSK, RTTY i FT. Dodatnia wartość przesuwa odbiór w górę bez zmiany wskazania VFO. Oddzielne wartości dotyczą LW/MW/KF oraz AIR/VHF. Wybierz pasmo przed wejściem do menu. Zakres wynosi ±1000 Hz, kroki 1, 10 i 100 Hz. **Zapisz... → Potwierdź** stosuje i utrwala zmianę. Powrót z edytora porzuca zmianę. Aby usunąć korektę, zapisz 0 Hz.
 
-| Przycisk | Działanie |
+### Wodospad I/Q
+
+![Odbiór SAM na 15,350 MHz z wodospadem pod wskaźnikiem sygnału](screens/dp666-waterfall.png)
+
+*Podgląd ekranu z kodu firmware. Wodospad wykorzystuje siedem powtarzanych bloków I/Q zarejestrowanych na DP-666.*
+
+1. Na LW, MW lub KF wybierz SAM i ustaw przyciskiem BW filtr 6 kHz.
+2. Wybierz **MENU → Zakres I/Q → AUTO**, następnie **MENU → Wodospad**, jeśli jest wyłączony. Wróć do odbioru.
+3. Na V102 zakres obrazu wynosi 17 kHz, czyli około ±8,5 kHz od środka detektora. Zmiana BW na 4, 6 lub 10 kHz ustawia granicę pasma audio odpowiednio na 2, 3 lub 5 kHz. Przy BW 17 kHz dodatkowy filtr FIR jest pomijany.
+4. W panelu WWW otwórz **FT → I/Q**. Jeśli widzisz **Read only**, zamknij menu radia, zatrzymaj skanowanie i rozłącz aktywne sterowanie XDR. Po zmianie szerokości poczekaj na odświeżenie liczników.
+
+Dotknij obszaru między wskaźnikiem sygnału a dolnymi przyciskami, aby pokazać lub ukryć wodospad. Podczas strojenia zachowuje 47 wierszy historii względem bieżącego w chwili pomiaru VFO. Statystyki znajdziesz w panelu WWW.
+
+#### Eksperymentalny bufor DSP V102
+
+W panelu **FT → I/Q** sprawdź, czy pojawia się **DSP IQ 17000 Hz** i czy liczba wierszy na sekundę jest dodatnia. Przycisk **DSP · 152 I/Q** pobiera pojedynczy blok do CSV. Skrypt `python3 tools/check_iq.py deepena-dsp152.csv` sprawdza poprawność danych i szacuje położenie dominującego sygnału.
+
+Wspólny patch V102 poza VHF używa pamięci MPX i RDS2, nieużywanej w tym trybie. Kod przechwytuje w detektorze fazę i amplitudę. Przed pełnym blokiem kontroluje zapis dwóch par, położenie wskaźnika i nienaruszone słowo za próbnym zapisem. Po zebraniu 152 par zatrzymuje zapis. Program sprawdza też słowo ochronne za całym blokiem. ESP32 pobiera dane w 76 transakcjach po cztery słowa. Każdy blok tworzy jeden wiersz. Pomiędzy blokami są przerwy.
+
+Przyjęte tempo wewnątrz bloku to 40 625 albo około 42 188 par/s zależnie od oscylatora. Czasy w CSV są obliczone. Wartość **avg** opisuje efektywne tempo odbioru z przerwami. Blok obejmuje 3,60–3,74 ms. Odstęp częstotliwości wynikający z czasu obserwacji maleje z 317–330 do 267–278 Hz. Okno Hanna poszerza piki. Wyświetlacz nadal ma 128 kolumn. Dłuższy odczyt może zmniejszyć liczbę wierszy na sekundę.
+
+W SAM, USB i LSB AUTO ustawia filtr pośredniej częstotliwości na 17 kHz. Ręczne 6, 10 i 17 kHz poszerzają filtr tylko w razie potrzeby. Gdy filtr jest poszerzony, osobny 36-punktowy filtr FIR przetwarza dźwięk po demodulacji. Dla SAM częstotliwość graniczna wynosi połowę BW, a dla USB i LSB odpowiada wybranej szerokości. Przy SAM 6 kHz i AUTO panel WWW powinien pokazać **DSP IQ 17000 Hz** oraz **FIR 3000 Hz**. Znacznik potwierdza przejście przez końcówkę kodu filtra. Charakterystykę dźwięku trzeba sprawdzić na wyjściu odbiornika. **FIR FAIL** oznacza, że program zlecił powrót do normalnego filtra po nieudanej weryfikacji. W razie problemów z dźwiękiem wyłącz wodospad. Silna sąsiednia stacja może wpływać na automatykę wzmocnienia, a w SSB może pogorszyć się tłumienie drugiej wstęgi. Aby wrócić do zwykłej selektywności, wyłącz wodospad lub ustaw zakres do 3 kHz. Przy BW 17 kHz obraz nie będzie szerszy od filtra. Widoczne pasmo użyteczne i aliasing sprawdź na odbiorniku.
+
+Przy wyborze do 3 kHz i wąskim SAM lub SSB pozostaje dotychczasowy tor pojedynczych odczytów. W razie powtarzanych błędów **DSP fallback** oznacza powrót do prostszego toru. Wyłącz i ponownie włącz wodospad, aby ponowić próbę. W razie problemów z dźwiękiem lub zawieszania tunera wróć do poprzedniego obrazu 1.1.0 DSP128.
+
+#### Pojedyncze odczyty I²C na V205, VHF i przy zbliżeniu
+
+AUTO wykorzystuje tempo wolniejszego z dwóch okien, zostawia po 40 Hz zapasu na brzegach i zaokrągla zakres w dół co 20 Hz. Może przekroczyć 3 kHz. Faktyczna szerokość sygnału zależy też od filtra tunera. Ręczny limit od 500 do 3000 Hz co 500 Hz obowiązuje do wyłączenia radia. Środek detektora oznaczono dłuższą kreską. Może być przesunięty względem VFO. Gdy próbkowanie zwalnia, radio zawęża obraz. Poszerza go po 12 kolejnych szybszych oknach. Zmiana skali czyści historię.
+
+Na V205 i VHF odczyt na żywo pobiera sześć bajtów obejmujących fazę, amplitudę i znacznik I/Q. Po błędzie transmisji lub znacznika następne okna używają ośmiu bajtów do restartu. Na V102 poza VHF pojedyncze odczyty korzystają z ośmiu bajtów i kopii ostatniej pary w pamięci DSP.
+
+Przy I/Q dwa bufory po 128 par amplitudy i fazy pozwalają nakładać w czasie odczyt i obliczenia. Magistrala I²C pracuje z zegarem 1 MHz tylko podczas odczytu. Co drugie okno ma dodatkowe 14 µs między parami. Program oblicza widma z oknem Hanna na podstawie czasów transakcji. Porównuje świeże okna, gdy różnica tempa wynosi co najmniej 95 par/s. Tłumi składowe niespójne między widmami. Czerwony znacznik wskazuje podejrzenie zawinięcia silnej nośnej. Szybkie zaniki też mogą osłabiać obraz. Nie da się wykluczyć wszystkich aliasów, szczególnie gdy sygnały się nakładają.
+
+WWW podaje tempo obu okien w parach/s, liczbę wierszy na sekundę (fps), efektywne tempo z przerwami (avg), maksymalny odstęp w ostatnim oknie (dt), błędy odczytu (I2C), odrzucone okna (drop), błędy odstępów (gap), tempa (rate), brak zmienności (flat), przekroczenia czasu (timeout), oczekiwanie na parę (wait) i podejrzenia aliasingu na liczbę porównań. Po przerwie pomiar ponawia się automatycznie. Po błędzie przywracania magistrali lub powtarzanych błędach odczytu wyłącz i włącz wodospad, aby ponowić próbę.
+
+Test na radiu wykonaj na stabilnej nośnej w USB z filtrem 3 kHz. Sprawdź zmianę położenia prążka po przestrojeniu o 1 kHz, następnie działanie gałki, klawiatury, WWW, zmianę emisji i powrót z FM. Przy ocenie stabilności obserwuj przez kilka minut liczniki **drop**, **I2C** i **avg**. Brak ostrzeżeń nie wyklucza aliasingu.
+
+### Test IQ
+
+Eksperyment dla V102 i V205 w lokalnym wydaniu 2.0.0. Nie wymaga modyfikacji radia. Wykorzystuje dodatkowe instrukcje w procedurze odczytu FA81 wariantu DSP dla demodulatorów. W FM i przy odbiorze stereo polarnego pozostaje standardowa obsługa MPX i RDS2.
+
+1. Wybierz na KF stabilną nośną, np. silną rozgłośnię AM. Ustaw USB około 1 kHz poniżej jej częstotliwości. Pozostań na ekranie odbioru. Na czas pierwszej próby wyłącz wodospad i odłącz klientów XDR.
+2. W przeglądarce otwórz **FT → I/Q → I²C 400 kHz**. Przy powodzeniu zapisz CSV. Powtórz po przestrojeniu o dokładnie 100 Hz w obrębie tego samego filtra. Dla porównania możesz wykonać trzeci pomiar z dala od nośnej.
+3. Opcjonalnie powtórz przy **I²C 1 MHz**. To eksperymentalna prędkość magistrali tylko na czas pomiaru. Jeśli pojawią się błędy I²C, wróć do 400 kHz. W razie błędu przywracania FA81 uruchom radio ponownie.
+4. Uruchom `python3 tools/check_iq.py deepena-iq.csv` z katalogu paczki. Skrypt sprawdza czasy i przeliczenie, podaje średnią częstość odczytów, rozrzut odstępów i najsilniejszą składową w badanym zakresie. Jej położenie może być zniekształcone przez aliasing. Częstotliwość detektora obejmuje przesunięcie toru SSB. Zmiana VFO może zmieniać tylko cyfrową korekcję częstotliwości, bez przestrojenia syntezy tunera.
+
+Każdy wiersz zawiera częstotliwość radia w Hz, czas środka transakcji I²C względem pierwszej próbki w µs, dwa oryginalne słowa detektora oraz I i Q obliczone przy założeniu 65536 jednostek na obrót i liniowej amplitudy. Dane są pobierane w jednym wywołaniu procedury DSP. Nie ma gwarancji jednoczesności ani ciągłości. Nie są to dane wprost z przetwornika ADC. S/s oznacza tempo odpowiedzi tunera, nie zegar DSP.
+
+Warunkiem eksportu jest zgodność sygnatury, kontrolnego odczytu oscylatora i co najmniej czterech z ośmiu podwójnych odczytów amplitudy. Komunikaty FA81 marker, reference lub amplitude mismatch oznaczają odrzucenie eksperymentalnej odpowiedzi. Zapisz treść błędu i prędkość magistrali. Próbki nie są kierowane do dekoderów ani do wodospadu. Poprzednią kompilację 1.1.0 można przywrócić jej własnym instalatorem.
+
+### Widmo RF i wodospad
+
+**MENU → Widmo** uruchamia pomiar 151 punktów. Skanowanie zajmuje tuner, wycisza dźwięk i wstrzymuje dekodowanie. Może to spowodować utratę ramki FT. Zatrzymanie lub anulowanie pomiaru przywraca odbiór. Nagłówek pokazuje częstotliwość i poziom pod kursorem oraz czas ostatniego przebiegu w ms. Podczas przesuwania zakresu radio zachowuje wspólne punkty i mierzy brakujące. Aby odświeżyć cały wykres, wybierz Skanuj.
+
+| Sterowanie | Działanie |
 | --- | --- |
-| BAND lub Back | Przerwanie skanu i powrót |
-| MODE lub Scan | Kolejny pomiar |
-| BW lub Span | Zmiana odstępu punktów i ponowny pomiar |
-| Obrót gałki lub dotknięcie wykresu | Przesuwanie kursora po pomiarze |
-| Kliknięcie gałki lub Tune | Dostrojenie do wybranego punktu |
+| BAND lub Powrót | Zakończ skanowanie i wyjdź |
+| MODE lub Skanuj / Stop | Włącz albo zatrzymaj pomiar |
+| BW lub Zakres | Zmień odstęp pomiarów wokół kursora |
+| Przytrzymanie BW lub dotknięcie nagłówka | Wskaż najsilniejszy zmierzony punkt |
+| Obrót gałki lub dotknięcie wykresu | Przesuń kursor |
+| Obrót poza krawędź lub dotknięcie końca skali | Przesuń zakres o 50 punktów w granicach pasma |
+| Przytrzymanie MODE, kliknięcie gałki lub Dostrój | Przejdź do częstotliwości kursora |
 
-Nagłówek pokazuje częstotliwość kursora w kHz i poziom w dBµV. Punkt pomiarowy obejmuje szerokość filtra tunera. Odstęp punktów może być mniejszy od tej szerokości. Na krańcach pasma zakres przesuwa się lub zmniejsza.
+Odstępy zależą od emisji i dostępnego zakresu. Rozdzielczość RF ogranicza filtr tunera. Pomiar co 1 kHz nie oznacza selektywności 1 kHz.
+
+Wodospad korzysta wyłącznie z I/Q. Analizator RF działa oddzielnie. W FT8, FT4, FT2, AM, NFM i WFM wodospad jest ukryty. Najnowszy wiersz pojawia się u góry. Kolory pokazują poziom względny.
+
+- **IQ wąskie** na V102/V205 w CW, RTTY, PSK31 i szerszym SAM bez bufora DSP. Na ekranie odbioru widać wąski wycinek wokół tonu detektora lub nośnej SAM. To przefiltrowane pary I/Q z układu TEF. Odczyty mają znaczniki czasu, a przed FFT 128 próbek jest interpolowanych do równego odstępu i ważonych oknem Hanna. Typowy zakres wykresu wynosi ±200 Hz. Parametry akwizycji sprawdzisz w panelu WWW. Nie jest to gwarantowana zdolność rozdzielenia dwóch stacji.
 
 ### Bateria i TEF
 
@@ -311,7 +374,7 @@ Ustaw adres IP radia i port TCP 7373. Klucz **Klucz XDRGTK** konfiguruje się w 
 
 Testy zgodności XDR wykorzystują parser z [XDR-GTK 1.2](https://github.com/kkonradpl/xdr-gtk/tree/3d5885bd7f875c4764385b67639e7b05b8e150f7) oraz moduły datahandler i receiver z [FM-DX Webserver 1.4.2](https://github.com/NoobishSVK/fm-dx-webserver/tree/26ca0d2391d272a218c517b6fcf999776d06c672). Test działa lokalnie z GLib, pkg-config, Node i zależnością @barteqcz/rdsparser 0.1.3. Podaj ścieżki do obu repozytoriów w poleceniu `python3 tools/test_clients.py /ścieżka/xdr-gtk /ścieżka/fm-dx-webserver`. Test tworzy przykładowe ramki, sprawdza ich interpretację i izolację wejść USB oraz TCP. Opcjonalny trzeci argument wskazuje zapis odpowiedzi z 88 MHz, PI 34DD. Program pomija interfejs GTK, serwer WWW i sieciowe wyszukiwanie nadajników.
 
-Na poprzednim firmware sprawdzono na DP-666 logowanie TCP i zmianę częstotliwości na 88 MHz. Oba parsery poprawnie odczytały zapis z radia, w tym 58 grup RDS. Po instalacji 1.0.0 trzeba jeszcze powtórzyć test na urządzeniu, sprawdzić USB, skanowanie, zmianę filtrów i ponowne połączenie po pomiarze baterii.
+Na poprzednim firmware sprawdzono na DP-666 logowanie TCP i zmianę częstotliwości na 88 MHz. Oba parsery poprawnie odczytały zapis z radia, w tym 58 grup RDS. Po instalacji 2.0.0 trzeba jeszcze powtórzyć test na urządzeniu, sprawdzić USB, skanowanie, zmianę filtrów i ponowne połączenie po pomiarze baterii.
 
 ## Budowanie i testy
 
@@ -330,8 +393,8 @@ c++ -std=c++11 -fsanitize=address,undefined tools/test_dsp.cpp -o /tmp/deepena-d
 c++ -std=c++11 -fsanitize=address,undefined tools/test_text_dsp.cpp -o /tmp/deepena-text
 /tmp/deepena-text
 node tools/test_guide.js
-for test in resume nr spectrum sweep; do
-  c++ -std=c++11 -fsanitize=address,undefined "tools/test_$test.cpp" -o "/tmp/deepena-$test" && "/tmp/deepena-$test"
+for test in resume nr spectrum sweep waterfall iq_probe iq_water iq_dsp audio102; do
+  c++ -std=c++14 -fsanitize=address,undefined "tools/test_$test.cpp" -o "/tmp/deepena-$test" && "/tmp/deepena-$test"
 done
 sh tools/test_ft.sh
 node tools/test_dashboard.js

@@ -40,6 +40,9 @@ struct {
   bool getStatus(int16_t &v,...){assert(quiet && FMTuned());v=++reads;return true;}
   bool getStatusAM(int16_t &v,...){assert(quiet && !FMTuned());v=++reads;return true;}
 } radio;
+#include "../src/waterfall.h"
+Water::Analyzer *water;
+void resetWater(){if(water)water->reset();}
 #include "../src/spectrum_impl.h"
 int main(){
   DialResume::Position cases[]={{BAND_FM,DEMOD_WFM,88003000,false,2},
@@ -58,5 +61,22 @@ int main(){
       assert(!sweeping() && actual==p.hz && !radio.quiet);
     }
   }
+  target=cases[3];band=target.band;frequency_AM=target.hz/1000;radio.fine=37;
+  zoom=0;reads=0;beginSweep();
+  for(int i=0;i<2000 && sweeping();i++){++clockMs;sweepTick();}
+  assert(passMs==1662 && reads==151);
+  scopeAction(5);assert(cursor==150);
+  int last=span.at(cursor);
+  panScope(1);assert(span.at(cursor)==last+1);
+  while(sweeping()){clockMs+=11;sweepTick();}
+  assert(reads==201 && actual==target.hz);
+  Water::Analyzer analyzer;
+  water=&analyzer;
+  beginSweep();
+  for(int i=0;i<303;i++){clockMs+=11;sweepTick();}
+  assert(!water->history.serial && !sweeping() && reads==352 && !radio.quiet);
+  scopeAction(3);assert(sweeping() && span.step==2);
+  int k=span.at(cursor);
+  scopeAction(4);assert(!sweeping() && actual==k*1000u);
   puts("RF sweep and cancellation OK");
 }

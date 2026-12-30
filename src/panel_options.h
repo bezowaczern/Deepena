@@ -96,7 +96,7 @@ static String helpLine(int row) {
     case 14:return tr("Allow 3 s to save settings","Odczekaj 3 s na zapis ustawień");
     case 15:return tr("Spectrum: turn to move cursor","Widmo: obrót przesuwa kursor");
     case 16:return tr("MODE scan / hold to tune","MODE skan / przytrzymaj: dostrój");
-    case 17:return String(bwKey)+tr("  Change span","  Zmień zakres");
+    case 17:return String(bwKey)+tr("  Span / hold for peak","  Zakres / przytrzymaj: szczyt");
     case 18:return tr("RDS / FT: turn to scroll","RDS / FT: obróć, aby przewinąć");
     default:return tr("System > Wi-Fi / WWW: IP, PIN","System > Wi-Fi / WWW: IP, PIN");
   }

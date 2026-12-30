@@ -1,6 +1,7 @@
 #include "rtc_rx8010.h"
 #include <RX8010SJ.h>
 #include <Wire.h>
+#include "Tuner_Interface.h"
 
 static bool hasRX8010 = false;
 static RX8010SJ::Adapter rtcChip(0x32);
@@ -18,7 +19,9 @@ bool rx8010_init() {
 bool rx8010_getTime(struct tm *t) {
   if (!hasRX8010) return false;
 
+  Tuner_Lock();
   RX8010SJ::DateTime dt = rtcChip.readDateTime();
+  Tuner_Unlock();
 
   if (dt.month < 1 || dt.month > 12 || dt.dayOfMonth < 1 || dt.dayOfMonth > 31) return false;   // Unset or corrupted registers
   if (dt.hour > 23 || dt.minute > 59 || dt.second > 59 || dt.year > 99) return false;
@@ -46,5 +49,7 @@ void rx8010_setTime(struct tm *t) {
   dt.month      = t->tm_mon + 1;    // RTC: 1-12
   dt.year       = t->tm_year - 100;  // RTC: 0-99
 
+  Tuner_Lock();
   rtcChip.writeDateTime(dt);
+  Tuner_Unlock();
 }

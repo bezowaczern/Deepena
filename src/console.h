@@ -1,7 +1,16 @@
 #pragma once
 #include <Arduino.h>
 
+#include "tone_sample.h"
+#include "iq_probe.h"
 namespace Console {
+int waterTone();
+int iqStreamMode();
+unsigned panoramaHz();
+void iqFrame(const IqProbe::Sample *data,IqProbe::Result result,bool control,unsigned fs);
+void iqFailed();
+void waterSample(ToneSample sample,bool mirror);
+void resetWater(bool keepCompatible=false);
 void loadRegion();
 void loadDial();
 bool sweeping();
@@ -10,6 +19,7 @@ String mpxData();
 void restoreDial();
 void saveDialIfStable();
 bool remoteBusy();
+bool iqReady(bool dsp=false);
 void poll();
 bool editing();
 void render();

@@ -5,6 +5,7 @@ void Tuner_I2C_Init();
 enum { PATCH_NORMAL = 0, PATCH_AIR = 1, PATCH_SSB = 2, PATCH_NFM = 4, PATCH_POLAR = 8 };           // Changes to the patch; the air band goes with one of the others
 bool Tuner_Patch(byte TEF, byte variant = PATCH_NORMAL, bool fast = false);
 void Tuner_Patch_Mode(byte TEF, byte variant);
+bool Tuner_Audio_Filter(unsigned hz);
 void Tuner_Write_Memory(uint16_t address, uint16_t value);
 bool Tuner_Read_Memory(uint16_t address, uint16_t &value);
 void Tuner_Set_KHz(byte TEF, byte khz);

@@ -88,7 +88,7 @@ button{white-space:normal;overflow-wrap:anywhere}
 <div id="bar"></div><header><strong id="station"></strong><span id="pi"></span><span id="ptyShort"></span></header><div id="text"></div>
 <small id="battery"></small>
 <header><strong id="clock"></strong><small id="clockSource"></small></header>
-<div class="row controls"><button id="down" aria-label="Krok w dół">−</button><button id="step" title="Zmień krok">Krok</button><button id="up" aria-label="Krok w górę">+</button></div>
+<div class="row controls"><button id="down" aria-label="Krok w dół">−</button><button id="step" title="Zmień krok">Krok</button><select id="stepList" aria-label="Krok"></select><button id="up" aria-label="Krok w górę">+</button></div>
 <form class="row" id="tune"><input id="khz" required type="number" min="1" max="400000" step="1" placeholder="kHz, np. 14074" aria-label="Częstotliwość w kHz"><button class="primary">Dostrój</button></form>
 <div class="row controls"><label>Pasmo<select id="band"></select></label><label>Emisja<select id="mode"></select></label><label>Filtr · kHz<select id="width"></select></label></div>
 <label class="row controls">Skróty pasmowe<select id="shortcut" aria-label="Skróty pasmowe"></select></label>
@@ -111,6 +111,12 @@ button{white-space:normal;overflow-wrap:anywhere}
 <div role="status" id="memStatus"></div>
 </section>
 <section id="digitalPanel" hidden><div id="digital">
+<details><summary>I/Q · USB / LSB / SAM</summary>
+<p>USB / LSB · 256 odczytów I²C. DSP V102 · 152 par w USB, LSB lub SAM. Czasy DSP są nominalne. AUTO do 17 kHz. FIR podaje granicę pasma audio. FIR FAIL oznacza powrót do zwykłego filtra.</p>
+<div class="row"><button id="iqBase">I²C 400 kHz</button><button id="iqFast">I²C 1 MHz</button></div>
+<button id="iqDsp">DSP · 152 I/Q</button>
+<label>Zakres I/Q<select id="iqWidth"><option value="0">AUTO</option><option value="1">500 Hz</option><option value="2">1000 Hz</option><option value="3">1500 Hz</option><option value="4">2000 Hz</option><option value="5">2500 Hz</option><option value="6">3000 Hz</option><option value="7">6000 Hz</option><option value="8">10000 Hz</option><option value="9">17000 Hz</option></select></label>
+<button id="iqWater">Wodospad I/Q</button><p id="iqLive"></p><p id="iqLog" role="status"></p><a id="iqFile" hidden download="deepena-iq.csv">Pobierz CSV</a></details>
 <div id="tonePanel" hidden><strong id="toneTitle"></strong>
 <p id="toneText" style="white-space:pre-wrap;font-family:monospace"></p><small id="toneStats"></small></div>
 <strong>Odbiór FT8 / FT4 / FT2</strong>
@@ -441,6 +447,14 @@ function display(s) {
   ftPanel(s);
   radio=s;
   disable(!!s.busy);
+  el('iqDsp').disabled=!!s.busy||!!s.offline||!s.iqDsp;
+  el('iqWidth').disabled=!!s.busy;
+  for(const opt of el('iqWidth').options||[])if(Number(opt.value)>6)opt.disabled=!s.iqDsp;
+  if(document.activeElement!==el('iqWidth'))el('iqWidth').value=String(s.iqWidth||0);
+  el('iqWater').disabled=!!s.busy||(!s.iqCan&&!s.water);
+  el('iqWater').textContent=s.water?'Wyłącz wodospad':'Włącz wodospad I/Q';
+  el('iqLive').textContent=s.iqLive||'';
+  el('iqBase').disabled=el('iqFast').disabled=!!(s.busy||s.offline||!['USB','LSB'].includes(s.mode));
   el('myGrid').disabled=!home;
   stationPanel(s);
   clockPanel(s);
@@ -467,6 +481,7 @@ function display(s) {
   el('modeName').textContent=s.mode;
   el('vfo').textContent='VFO '+(s.vfo?'B':'A');
   el('step').textContent=s.step;
+  if(s.steps)options('stepList',s.steps.map((v,i)=>[i,v]),s.stepIndex);
   options('band',s.bands,s.band);
   options('shortcut',[[0,'Wybierz pasmo'],...s.shortcuts.map(([k,label])=>[k,label+' · '+k+' kHz'])],0);
   const modes=s.modes.length?s.modes:[[0,s.mode]];
@@ -477,6 +492,32 @@ function display(s) {
   el('mute').setAttribute('aria-pressed',String(!!s.mute));
   el('mute').textContent=s.mute?'Włącz dźwięk':'Wycisz';
 }
+async function captureIQ(fast,dsp=false){
+  if(pending||guideBusy||!radio||radio.busy)return;
+  const log=el('iqLog'), link=el('iqFile');
+  if(link.href){URL.revokeObjectURL(link.href);link.removeAttribute('href');}
+  link.hidden=true;
+  const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),6000);
+  ++serial;pending=true;disable(true);log.textContent='I/Q…';
+  try{
+    const body=new URLSearchParams({token:radio.token,dsp:dsp?'1':'0',fast:fast?'1':'0'});
+    const response=await fetch('/api/iq',{method:'POST',body,signal:ctrl.signal,cache:'no-store'});
+    if(response.status===403){location.replace('/');return;}
+    const csv=await response.text();
+    if(!response.ok){log.textContent='I/Q · '+response.status+' · '+csv.slice(0,64);return;}
+    if(!csv.startsWith('dial_hz,t_us,')||csv.trim().split('\n').length!==(dsp?153:257))throw Error();
+    link.download=dsp?'deepena-dsp152.csv':'deepena-iq.csv';
+    link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+    link.hidden=false;
+    log.textContent=response.headers.get('X-IQ');
+  }catch(e){log.textContent='Niepełna odpowiedź radia.';}
+  finally{clearTimeout(timeout);pending=false;request();}
+}
+el('iqWidth').onchange=e=>request('iqWidth',Number(e.target.value));
+el('iqWater').onclick=()=>request('iqWater',radio.water?0:1);
+el('iqDsp').onclick=()=>captureIQ(true,true);
+el('iqBase').onclick=()=>captureIQ(false);
+el('iqFast').onclick=()=>captureIQ(true);
 async function request(action,value=0,extra={}) {
   if(guideBusy||pending||(!action&&polling)||action&&(!radio||radio.busy))return;
   if(!action)polling=true;
@@ -553,6 +594,7 @@ el('volume').oninput=e=>el('db').textContent=e.target.value+' dB';
 el('mute').onclick=()=>request('mute',1-radio.mute);
 el('up').onclick=()=>request('move',1);
 el('down').onclick=()=>request('move',-1);
+el('stepList').onchange=e=>request('stepSet',Number(e.target.value));
 for(const id of ['step','vfo'])el(id).onclick=()=>request(id);
 document.onkeydown=e=>{
   if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey)return;

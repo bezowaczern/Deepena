@@ -32,6 +32,8 @@ using fs::FS;
 #include "src/dial.h"
 #include "src/dial_resume.h"
 #include "src/spectrum_data.h"
+#include "src/tuning_steps.h"
+#include "src/waterfall.h"
 #include <new>
 #include "src/station_list.h"
 #include "src/rds_view.h"
@@ -62,6 +64,7 @@ bool clockampm;
 bool autosquelch = true;
 bool localAutoSQ;
 bool tunerLost=false;
+static unsigned appliedPanoramaHz=0;
 bool batterydetect = true;
 const char* resetReasonText = "unknown";                                                      // Diagnostics (issue #988): why the ESP32 last started
 unsigned int wifiDisconnects;                                                                   // Wi-Fi links lost after a successful connection
@@ -726,6 +729,7 @@ void loop() {
   radio.updateLevel(!WFMActive(),TextActive());
   EibiTune(band>=BAND_LW && band<=BAND_SW && !TextActive() && !seek && !scandxmode ? Console::dial()/1000 : 0,rtcset);
   FT::poll(Console::dial());
+  if(!tunerLost && appliedPanoramaHz!=Console::panoramaHz())doBW();
   CWDecode();
   if (seek) Seek(direction);
   static uint32_t lastStatus;
@@ -1180,6 +1184,7 @@ bool AirHundredHz() {
 }
 
 void doBW() {
+  appliedPanoramaHz=Console::panoramaHz();
   autoWidthKHz=0;
   if (band < BAND_GAP) {
     if (BWset > FM_FILTERS) BWset = 0;
@@ -1201,7 +1206,7 @@ void doBW() {
     if (SSBActive() && (BWset < 1 || BWset > 5)) BWset = TextActive() ? 1 : 3;
     if ((Demod()==DEMOD_AM || Demod()==DEMOD_SAM) && (BWset<1 || BWset>AM_FILTERS)) BWset=1;
     if (band > BAND_GAP && Demod() == DEMOD_SAM) {
-      radio.setSSBBandw(4);                                                                       // No low pass in the sound, the AM filter below
+      radio.setSSBBandw(4,appliedPanoramaHz,BWset);
       int offset=IFSelect::samOffset(radio.amFilterWidth(BWset));
       if (offset != radio.samOffset) {
         radio.samOffset = offset;
@@ -1211,8 +1216,8 @@ void doBW() {
     if (SSBActive()) {
       bool narrow = TextActive() && !FTActive() && radio.hasToneFilter();                                         // CW and RTTY: 200 Hz, 1.5, 2.1 and 2.7 kHz
       radio.setCWNarrow(narrow && BWset == 1);
-      radio.setSSBBandw(narrow && BWset==5 ? 6 : narrow ? max(BWset - 1, 1) : BWset);
-    } else {
+      radio.setSSBBandw(narrow && BWset==5 ? 6 : narrow ? max(BWset - 1, 1) : BWset,appliedPanoramaHz);
+    } else if (Demod()!=DEMOD_SAM || band<=BAND_GAP) {
       radio.setAMFilter(IFSelect::filter(NFMActive(),BWset));
     }
     if (!((PSKActive() || RTTYActive()) && BWsetOfBand()==5 && BWset==1))

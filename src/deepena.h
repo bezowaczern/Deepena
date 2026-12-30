@@ -2,7 +2,7 @@
 #include "profiles.h"
 #include <Arduino.h>
 
-#define DEEPENA_VERSION "1.0.0"
+#define DEEPENA_VERSION "2.0.0"
 namespace Deepena {
 bool webEnglish();
 extern NetworkList networks;

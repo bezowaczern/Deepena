@@ -892,6 +892,15 @@ static const PatchWord polarLut102[] = {
   {33, {0x3F, 0xFF}},
 };
 
+#include "iq_probe_impl.h"
+#include "audio_loader102.h"
+IqProbe::Result Tuner_BurstIQ(IqProbe::Sample *out,bool validate,unsigned &rate){
+  return Dsp102::capture(out,validate,rate);
+}
+IqProbe::Result Tuner_StreamIQ(byte tef,IqProbe::Sample *out,bool validate,unsigned extra){
+  return streamWindow(tef,out,validate,extra);
+}
+
 // The changes for a variant, in the order in which they are made
 static byte Tuner_Patch_Changes(byte TEF, byte variant, bool lut, PatchChanges *list) {
   byte n = 0;
@@ -915,6 +924,7 @@ static byte Tuner_Patch_Changes(byte TEF, byte variant, bool lut, PatchChanges *
     if (lut) return n;                                                                            // Tuner_Patch_Mode() does the rest
     list[n++] = PATCH_CHANGES(agcPatch205);
     list[n++] = PATCH_CHANGES(ssbPatch205);
+    list[n++] = PATCH_CHANGES(probe205);
     list[n++] = PATCH_CHANGES(nfmPatch205);
     list[n++] = PATCH_CHANGES(scalePatch205);
 #ifdef HAS_AIR_BAND
@@ -936,6 +946,11 @@ static byte Tuner_Patch_Changes(byte TEF, byte variant, bool lut, PatchChanges *
     if (lut) return n;
     list[n++] = PATCH_CHANGES(agcPatch102);
     list[n++] = PATCH_CHANGES(ssbPatch102);
+    if(air)list[n++] = PATCH_CHANGES(probe102);
+    else {
+      list[n++] = PATCH_CHANGES(burst102);
+      list[n++] = PATCH_CHANGES(audioPatch102);
+    }
     list[n++] = PATCH_CHANGES(nfmPatch102);
     list[n++] = PATCH_CHANGES(scalePatch102);
 #ifdef HAS_AIR_BAND
@@ -1380,6 +1395,13 @@ void Tuner_Patch_Mode(byte TEF, byte variant) {
   const uint16_t off = v102 ? 0x3FFF : 0xDFFF;
   const uint16_t detector = v102 ? 0x421D : 0x824D, gain = v102 ? 0x421B : 0x824B, half = v102 ? 0x668E : 0xB083;
   bool ssb = variant & PATCH_SSB;
+  Dsp102::active=false;
+  if(ssb && v102 && !(variant & PATCH_AIR)){
+    // No indirect stores before a verified idle count. Boot RAM is undefined.
+    if(!Dsp102::disarm() && !Dsp102::disarm())return;
+    if(!Audio102::bypass())return;
+    Dsp102::active=true;
+  }
   const uint16_t entries[][2] = {
     {(uint16_t)(v102 ? 29 : 47), off},                                                            // First the sound of AM itself
     {(uint16_t)(v102 ? 36 : 48), variant & PATCH_NFM ? detector : off},                           // Detector for NFM
@@ -1493,9 +1515,10 @@ static byte loadedVariant = PATCH_NORMAL;                                       
 bool Tuner_Patch(byte TEF, byte variant, bool fast) {
   TunerGuard guard;
   loadedVariant = variant;
+  Dsp102::active=false;
   rds2On = false;
   polarLocked = false;
-  PatchChanges list[9];
+  PatchChanges list[10];
   const byte pause = fast ? 5 : 100, block = fast ? 120 : 24;
   bool ok = true;
   Tuner_Reset();
@@ -1599,6 +1622,9 @@ bool Tuner_Init_Clock(byte xtal, byte TEF, bool fast) {
     bool accelerator = Data_Accelerator;
     Data_Accelerator = true;
     for (byte i = 0; i < sizeof(startValues102) / sizeof(MemoryValue); i++) Tuner_Write_Memory(pgm_read_word(&startValues102[i].address), pgm_read_word(&startValues102[i].value));
+    if((loadedVariant & (PATCH_SSB|PATCH_NFM)) && !(loadedVariant & PATCH_AIR)){
+      if(!Audio102::init()){Data_Accelerator=accelerator;return false;}
+    }
     if (loadedVariant != PATCH_NORMAL) {                                                            // The other patches use the words that the two lists of
       Tuner_Write_Memory(0x0DB3, 0);                                                                // corrections point to, so those lists are empty there
       Tuner_Write_Memory(0x0DD8, 0);

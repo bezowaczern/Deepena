@@ -4,6 +4,8 @@
 #include "Arduino.h"
 #include "Tuner_Drv_Lithio.h"
 #include "Tuner_Interface.h"
+#include "iq_probe.h"
+IqProbe::Result Tuner_ProbeIQ(byte tef,IqProbe::Capture &block,bool fast);
 
 extern const unsigned char tuner_init_tab[] PROGMEM;
 
@@ -729,6 +731,7 @@ class TEF6686 {
     bool readMPX(int8_t *samples, unsigned long &rate);                                         // Tuner_MPX_Samples() of them
     byte getKHz(uint16_t frequency) { return frequency == currentfreq2 ? khz : 0; }             // The kHz this FM frequency was tuned with
     void SetFreqAM(uint16_t frequency, bool scan = false);                                      // scan: only the level matters, in SSB too
+    int frequencyTrim[2]={0,0}; // Hz, LW/MW/SW and AIR/VHF
     void SetFreqFine(unsigned int frequency, byte hundredths);                                  // SSB, and NFM on the air band: kHz and 10 Hz
     void SetFreqAIR(unsigned int frequency, int tens = -1);                                     // Channel name in kHz, e.g. 118005; AM with 10 Hz units: exactly that frequency
     bool getStatus(int16_t &level, uint16_t &USN, uint16_t &WAM, int16_t &offset, uint16_t &bandwidth, uint16_t &modulation, int8_t &snr);
@@ -756,7 +759,8 @@ class TEF6686 {
     void setAMBandw(uint16_t bandwidth);
     void setAMFilter(byte choice);                                                              // 1 - AM_FILTERS: 3, 4, 6 and 8 kHz, then the own filters
     uint16_t amFilterWidth(byte choice);                                                        // In 0.1 kHz
-    void setSSBBandw(byte choice);
+    int audioFirHz=0; // -1 when verification failed and IF selectivity was restored
+    void setSSBBandw(byte choice, unsigned panoramaHz=0, byte samFilter=0);
     bool setToneStep(int hz);                                                                   // The filter of the patch for CW and RTTY, false without one
     bool toneMirrored();                                                                        // The sound of the filter turns the other way
     void setSSBAGC(bool fast);                                                                  // Hold of the gain control of SSB (V205)
@@ -764,6 +768,11 @@ class TEF6686 {
     void followCarrier();                                                                       // SAM: the frequency of the carrier, from updateLevel()
     bool hasToneFilter();                                                                       // The patch filters the tone of CW
     bool hasSAM();                                                                              // V205 and V102
+    IqProbe::Result probeIQ(IqProbe::Capture &block,bool fast);
+    bool iqInverted() const {return mirrored;}
+    bool canBurstIQ();
+    IqProbe::Result burstIQ(IqProbe::Sample *out,bool validate,unsigned &rate);
+    IqProbe::Result iqWindow(IqProbe::Sample *out,bool validate,unsigned extra);
     uint16_t ssbAudioCell();
     uint16_t toneCell();                                                                        // Where the filter keeps the tone
     void setHighCutLevel(uint16_t limit);

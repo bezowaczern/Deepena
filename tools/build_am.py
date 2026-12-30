@@ -73,7 +73,7 @@ def main():
         if len(sys.argv) == 3:
             raw = Path(sys.argv[i+1]).read_text()
         else:
-            req = urllib.request.Request(url, headers={'User-Agent':'DeepenaAM/1.0.0 (https://github.com/bezowaczern/Deepena)'})
+            req = urllib.request.Request(url, headers={'User-Agent':'DeepenaAM/2.0.0 (https://github.com/bezowaczern/Deepena)'})
             with urllib.request.urlopen(req, timeout=30) as f:
                 raw = f.read().decode()
         revision = re.search(r'oldid=(\d+)', raw).group(1)

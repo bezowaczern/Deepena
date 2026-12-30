@@ -3,7 +3,9 @@
 // both run on the Arduino loop, never on a Wi-Fi event task.
 namespace Console {
 using UI::tr;
-enum Page { Home, Bands, Modes, Filters, Settings, Audio, Network, Keypad, Decoders, RdsStats, Matches, Memories, Manage, Confirm, Rename, ClockMenu, ResetPass, Spots, Tuning, TypeCall, TypeGrid, Schedule, Broadcast, SystemMenu, FTMenu, GuideEdit, GuideList, Hardware, Help, SqEdit, Scope };
+enum Page { Home, Bands, Modes, Filters, Settings, Audio, Network, Keypad, Decoders, RdsStats, Matches, Memories, Manage, Confirm, Rename, ClockMenu, ResetPass, Spots, Tuning, TypeCall, TypeGrid, Schedule, Broadcast, SystemMenu, FTMenu, GuideEdit, GuideList, Hardware, Help, SqEdit, StepMenu, WaterWidth, Calibrate, CalSave, Scope, WaterToggle, ThemeToggle };
+static int trimDraft,trimBand;
+static uint32_t trimOpened;
 static int guideField;
 static String guideValues[5];
 static const char *guideName(int i) { const char *guideNames[]={tr("Name","Nazwa"),tr("Language","Język"),"kHz",tr("UTC HHMM","UTC GGMM"),tr("YYMMDD","RRMMDD")}; return guideNames[i]; }
@@ -34,6 +36,10 @@ void loadRegion() {
   Preferences prefs;
   bool us=radio.rds.region!=0;
   if (prefs.begin("deepena",true)) {
+    for(int i=0;i<2;i++){
+      int hz=prefs.getInt(i?"trim-vhf":"trim-hf",0);
+      if(hz>=-1000 && hz<=1000)radio.frequencyTrim[i]=hz;
+    }
     UI::polish=prefs.getBool("ui-pl",false);
     us=prefs.getBool("pty-us",us); // Migrate the 0.4.0 display preference.
     prefs.end();
@@ -105,7 +111,125 @@ static const FilterOrder &filters() {
   }
   return order;
 }
+#include "step_impl.h"
+static Water::Analyzer *water=nullptr;
+static bool iqFault=false,burstFault=false;
+static unsigned widthIndex=0,displayCount=0;
+static String widthName(unsigned i){
+  return i?String(IqWater::widths[i])+" Hz":String("AUTO");
+}
+static unsigned badFrames=0,iqErrors=0;
+static uint32_t firstFrame=0,sampleCount=0,rowsPerSec=0,effectiveRate=0;
+static bool setWater(bool enable){
+  if(enable==bool(water))return true;
+  if(enable){
+    water=new(std::nothrow) Water::Analyzer();
+    if(!water)return false;
+  }else{
+    delete water;
+    water=nullptr;
+  }
+  burstFault=iqFault=false;
+  resetWater();
+  repaint=true;
+  return true;
+}
+static bool waterEnabled(){return water && band>BAND_GAP;}
+static bool hasWaterIQ(){
+  return band>BAND_GAP && radio.hasToneFilter() && !FTActive() &&
+         (Demod()==DEMOD_SAM || SSBActive());
+}
+int waterTone(){
+  if(page!=Home || !waterEnabled() || !hasWaterIQ())return -1;
+  if(Demod()==DEMOD_SAM)return 0;
+  return CWActive()?radio.cwPitch:RTTYActive()?RTTY_CENTER:PSKActive()?PSK_TONE:1000;
+}
+static int iqEligible(){
+  if(tunerLost || band<BAND_GAP || !radio.hasToneFilter())return -1;
+  int m=Demod();
+  if(m!=DEMOD_USB && m!=DEMOD_LSB && m!=DEMOD_SAM)return -1;
+  unsigned limit=IqWater::widths[widthIndex];
+  if(!burstFault && radio.canBurstIQ() && (!limit || limit>3000 || (m==DEMOD_SAM && radio.amFilterWidth(BWset)>30)))
+    return 256+m;
+  if(m==DEMOD_USB || m==DEMOD_LSB)return m;
+  return m==DEMOD_SAM && radio.amFilterWidth(BWset)<=30?m:-1;
+}
+// Keep the IF stable while navigating menus. Only the fast DSP path
+// samples both sidebands fast enough to allow a wider IF.
+unsigned panoramaHz(){
+  if(!waterEnabled() || iqFault || XDRGTKUSB || XDRGTKTCP || iqEligible()<256)return 0;
+  unsigned width=IqWater::widths[widthIndex];
+  return !width?17000:width>3000?width:0;
+}
+int iqStreamMode(){
+  if(iqFault || page!=Home || !waterEnabled() || XDRGTKUSB || XDRGTKTCP)return -1;
+  return iqEligible();
+}
+void resetWater(bool keepCompatible){
+  // A keypad entry suspends sampling. Match the displayed configuration
+  // on return, regardless of how the frequency was changed.
+  static int oldBand=-1,oldMode=-1,oldStream=-1,oldWidth=-1,oldTone=-1;
+  if(water && keepCompatible){
+    int stream=iqStreamMode(),tone=waterTone();
+    bool same=oldBand==band && oldMode==Demod() && oldStream==stream && oldWidth==BWset && oldTone==tone;
+    oldBand=band; oldMode=Demod(); oldStream=stream; oldWidth=BWset; oldTone=tone;
+    if(same){water->retune();return;}
+  }
+  if(water)water->reset();
+  displayCount=effectiveRate=firstFrame=sampleCount=rowsPerSec=badFrames=iqErrors=0;
+}
+void iqFailed(){iqFault=true;repaint=true;}
+void iqFrame(const IqProbe::Sample *data,IqProbe::Result result,bool control,unsigned fs){
+  if(!water)return;
+  auto &v=water->iq;
+  uint32_t now=millis();
+  if(!firstFrame)firstFrame=now;
+  if(result!=IqProbe::OK){
+    v.reject();
+    if(result==IqProbe::Timeout)++v.timeouts;
+    else ++iqErrors;
+    if(iqStreamMode()>=256 && result!=IqProbe::Restore && (result==IqProbe::Unsupported || ++badFrames>=3)){
+      Deepena::event("DSP IQ fallback",int(result));
+      burstFault=true;
+      repaint=true;
+      return;
+    }
+    if(result==IqProbe::Restore || result==IqProbe::Unsupported ||
+       (iqStreamMode()<256 && result!=IqProbe::Timeout && ++badFrames>=3)){
+      Deepena::event("IQ stop",int(result));
+      iqFailed();
+    }
+  }else{
+    badFrames=0;
+    unsigned limit=IqWater::widths[widthIndex];
+    // A frequency change can also switch the detector clock.
+    static unsigned previousFs=0;
+    if(fs && fs!=previousFs){
+      previousFs=fs;
+      if(radio.audioFirHz>0)doBW();
+    }
+    if(fs && !limit)limit=17000;
+    if(fs && radio.audioFirHz<0){
+      unsigned bw=Demod()==DEMOD_SAM?radio.amFilterWidth(BWset)*100u:BWset==1?1800u:BWset==2?2400u:3000u;
+      if(limit>bw)limit=bw;
+    }
+    if(fs?water->burst(data,radio.iqInverted(),fs,limit):water->wide(data,radio.iqInverted(),control,limit)){
+      sampleCount+=fs?IqProbe::burstCount:IqWater::n;
+      if(v.ready)++displayCount;
+    }
+  }
+  uint32_t elapsed=now-firstFrame;
+  if(elapsed>=1000){
+    effectiveRate=sampleCount*1000/elapsed;
+    rowsPerSec=(displayCount*1000+elapsed/2)/elapsed;
+    displayCount=sampleCount=0;firstFrame=now;
+  }
+}
+void waterSample(ToneSample sample,bool mirror){
+  water->push(sample,mirror);
+}
 static String stepLabel() {
+  if(stepIndex())return stepName(stepIndex());
   if (stepsize) {
     int k = stepsize == 1 ? 1 : stepsize == 2 ? 10 : stepsize == 3 ? 100 : 1000;
     return String(band < BAND_GAP ? 10*k : k) + " kHz";
@@ -218,11 +342,11 @@ static bool changeMode(int id, bool selectPreset=false) {
   }
   return false;
 }
-struct Vfo { byte b, mode, width, step; bool fine; uint32_t hz; };
+struct Vfo { byte b, mode, width, step; bool fine; uint32_t hz,manual; };
 static Vfo other;
 static bool second;
 static bool swapVfo() {
-  Vfo here = {band, byte(band < BAND_GAP ? 255 : Demod()), BWset, stepsize, finestep, dial()};
+  Vfo here = {band, byte(band < BAND_GAP ? 255 : Demod()), BWset, stepsize, finestep, dial(),manualHz};
   // Save the channel number separately from AM channel display rounding.
   if (band==BAND_AIR && Demod()==DEMOD_AM && !AirHundredHz()) here.hz=frequency_AM*1000UL;
   if (!other.hz) other = here;
@@ -230,6 +354,7 @@ static bool swapVfo() {
   if (band != other.b) { band = other.b; SelectBand(); }
   if (!tuneKHz(other.hz/1000)) return false;
   if (other.mode != 255) changeMode(other.mode);
+  manualHz=other.manual;
   stepsize = other.step;
   finestep = other.fine;
   EEPROM.write(EE_BYTE_STEPSIZE,stepsize);
@@ -245,8 +370,25 @@ static bool swapVfo() {
 bool remoteBusy() {
   return !available() || XDRGTKUSB || XDRGTKTCP || page!=Home;
 }
+bool iqReady(bool dsp){
+  return !remoteBusy() && !tunerLost && band>BAND_GAP && radio.hasToneFilter() &&
+         (!dsp || radio.canBurstIQ()) && (Demod()==DEMOD_USB || Demod()==DEMOD_LSB || (dsp && Demod()==DEMOD_SAM));
+}
 bool command(const String &action, long value) {
   if (!available() || XDRGTKUSB || XDRGTKTCP) return false;
+  if(action=="iqWidth" && value>=0 && value<long(IqWater::choices)){
+    if(page!=Home && page!=WaterWidth)return false;
+    if(widthIndex!=unsigned(value)){
+      widthIndex=value;
+      resetWater();
+      repaint=true;
+    }
+    return true;
+  }
+  if(action=="iqWater" && (value==0 || value==1)){
+    if(page!=Home || (value && !hasWaterIQ()))return false;
+    return setWater(value);
+  }
   if (action=="zone" && value>=-48 && value<=56)
     return RadioClock::configure(value,RadioClock::rule,RadioClock::localCT);
   if (action=="dst" && value>=0 && value<=3)
@@ -298,25 +440,14 @@ bool command(const String &action, long value) {
   }
   if (action=="move" && (value==1 || value==-1)) {
     rotarycounter = 0;
-    if (value==1) TuneUp(); else TuneDown();
+    moveDial(value);
     tunedNow();
     return true;
   }
-  if (action=="step") {
-    if (!stepsize && !finestep && (SSBActive() || band<BAND_GAP || AirFineMode())) {
-      finestep = true;
-      AirEnterFine();
-    } else {
-      if (finestep && band==BAND_AIR && Demod()==DEMOD_AM) AirLeaveFine();
-      if (finestep && SSBActive()) radio.SetFreqFine(frequency_AM,radio.fine/10*10);
-      if (finestep && band<BAND_GAP && KHzShown()) radio.SetFreq(band==BAND_FM ? frequency : frequency_OIRT);
-      finestep = false;
-      stepsize = (stepsize + 1) % ((band==BAND_LW || band==BAND_MW) ? 4 : 5);
-    }
-    if (!stepsize) RoundStep();
-    EEPROM.write(EE_BYTE_STEPSIZE,stepsize);
-    store = true;
-    tuningtimer = millis();
+  if (action=="step" || action=="stepSet") {
+    if(action=="step") value=(stepIndex()+1)%stepOptions().count;
+    if(value<0 || value>=stepOptions().count)return false;
+    chooseStep(value);
     return true;
   }
   if (action=="width" && value>=0 && value<widths()) {
@@ -449,6 +580,9 @@ String state(const String &version) {
   s+=",\"clockSource\":"+quote(RadioClock::waiting() ? "RDS..." : RadioClock::source);
   s+=",\"zone\":"+String(RadioClock::quarters)+",\"dst\":"+RadioClock::rule;
   s+=",\"localCT\":"+String(int(RadioClock::localCT))+",\"savedPassword\":"+int(Deepena::passwordSaved());
+  s += ",\"stepIndex\":" + String(stepIndex()) + ",\"steps\":[";
+  for(int i=0;i<stepOptions().count;i++){if(i)s+=",";s+=quote(stepName(i));}
+  s+="]";
   s += ",\"busy\":" + String(remoteBusy() ? 1 : 0);
   const bool pl=!Deepena::webEnglish();
   s += ",\"station\":" + quote(station(pl)) + ",\"detail\":" + quote(detail(pl));
@@ -512,6 +646,22 @@ String state(const String &version) {
   s+=",\"batteryPct\":"+String(battery.level)+",\"batteryStale\":"+String(int(battery.stale(millis())));
   s+=",\"batteryRising\":"+String(int(battery.rising && !battery.stale(millis())));
   s+=",\"offline\":"+String(int(tunerLost))+",\"ftRev\":"+String(FT::revision);
+  s+=",\"iqCan\":"+String(int(hasWaterIQ()))+",\"water\":"+String(int(water!=nullptr));
+  s+=",\"iqDsp\":"+String(int(radio.canBurstIQ() && (Demod()==DEMOD_USB || Demod()==DEMOD_LSB || Demod()==DEMOD_SAM)));
+  s+=",\"iqWidth\":"+String(widthIndex);
+  if(iqStreamMode()>=0){
+    const auto &v=water->iq;
+    if(iqStreamMode()>=256){
+      s+=",\"iqLive\":"+quote(String("DSP IQ ")+water->span*2+" Hz / nominal "+v.rate+
+        " S/s / "+IqProbe::burstCount+" / "+rowsPerSec+" fps / avg "+effectiveRate+" S/s / errors "+iqErrors+
+        " / drop "+v.rejected+" / timeout "+v.timeouts+
+        (radio.audioFirHz<0?String(" / FIR FAIL - normal IF"):radio.audioFirHz?String(" / FIR ")+radio.audioFirHz+" Hz":String(" / normal IF")));
+    }else s+=",\"iqLive\":"+quote(String(burstFault?"DSP fallback / IQ ":"IQ ")+water->span*2+" Hz / "+v.rate+"/"+v.otherRate+" S/s / "+rowsPerSec+
+       " fps / avg "+effectiveRate+" S/s / dt "+v.gap+" us / I2C "+iqErrors+" / drop "+v.rejected+
+       " / gap "+v.gaps+" / rate "+v.slow+" / flat "+v.flat+" / timeout "+v.timeouts+
+       " / wait "+v.skipped+" / alias? "+v.suspect+"/"+v.comparisons);
+  }else if(waterEnabled() && iqFault)s+=",\"iqLive\":\"IQ 1 MHz STOP\"";
+  else if(waterEnabled() && burstFault)s+=",\"iqLive\":\"DSP fallback / narrow IQ\"";
   if(TextShown() && !FTActive() && !tunerLost) {
     s+=",\"iqStats\":"+quote(FT::samplingStats(pl));
     s+=",\"decoded\":["+quote(decoderLine(2))+","+quote(decoderLine(1))+","+quote(decoderLine(0))+"]";
@@ -542,14 +692,15 @@ String spotBatch(int start,int end) {
   return s;
 }
 static int manualDate;
-static const Page mainPages[]={Tuning,Memories,Audio,Decoders,Broadcast,SystemMenu,Help};
-static const char *mainName(int i) { const char *mainNames[]={tr("Tuning","Strojenie"),tr("Memory","Pamięć"),tr("Audio","Dźwięk"),tr("Decoders","Dekodery"),tr("Broadcast","Radiofonia"),"System",tr("Help","Pomoc")};
-static_assert(sizeof(mainPages)/sizeof(Page)==sizeof(mainNames)/sizeof(char*),"Menu labels"); return mainNames[i]; }
+static const Page mainPages[]={Scope,WaterToggle,WaterWidth,StepMenu,Tuning,Audio,Decoders,Memories,ThemeToggle,Broadcast,SystemMenu,Help};
 static bool fromMenu;
+static Page stepParent;
 static void open(Page next) {
   if(next==Home || next==Settings) fromMenu=(next==Settings);
   manualDate=0;
   if(page==GuideList) Guide::close();
+  if(next==StepMenu)stepParent=page;
+  if(page==Scope && water)resetWater();
   page = next;
   focus = 0;
   repaint = true;
@@ -559,7 +710,10 @@ static void back() {
   Page prev=page;
   int index=0;
   Page parent=Home;
-  if(prev==Hardware) {parent=SystemMenu;index=5;}
+  if(prev==CalSave){parent=Calibrate;index=7;}
+  else if(prev==Calibrate){parent=Tuning;index=4;}
+  else if(prev==StepMenu && stepParent==Tuning){parent=Tuning;index=1;}
+  else if(prev==Hardware) {parent=SystemMenu;index=5;}
   else if(prev==SqEdit) {parent=Audio;index=4;}
   else if(prev==GuideEdit || prev==GuideList) {
     parent=Schedule;
@@ -570,8 +724,7 @@ static void back() {
   else if(prev==ResetPass) { parent=Network; index=2; }
   else if(prev==Keypad && manualDate) { parent=ClockMenu; index=6; }
   else if(fromMenu) {
-    if(prev==Scope) {parent=Tuning;index=4;}
-    else if(prev==Keypad || prev==Matches) parent=Tuning;
+    if(prev==Keypad || prev==Matches) parent=Tuning;
     else if(prev==Schedule || prev==RdsStats) { parent=Broadcast; index=prev==Schedule?2:4; }
     else if(prev==ClockMenu || prev==Network) { parent=SystemMenu; index=prev==Network?1:0; }
     else for(int i=0;i<int(sizeof(mainPages)/sizeof(Page));i++) {
@@ -593,6 +746,15 @@ void tunerChanged() {
   if (tunerLost) open(Home);
 }
 #include "panel_options.h"
+static String mainName(int i){
+  const char *names[]={tr("Spectrum","Widmo"),tr("Waterfall","Wodospad"),tr("I/Q span","Zakres I/Q"),tr("Step","Krok"),tr("Tuning","Strojenie"),tr("Audio","Dźwięk"),tr("Decoders","Dekodery"),tr("Memory","Pamięć"),"",tr("Broadcast","Radiofonia"),"System",tr("Help","Pomoc")};
+  static_assert(sizeof(mainPages)/sizeof(Page)==sizeof(names)/sizeof(char*),"Menu labels");
+  if(mainPages[i]==ThemeToggle)return hardwareLabel(0);
+  if(mainPages[i]==WaterToggle)return String(names[i])+(!hasWaterIQ()?" --":waterEnabled()?tr(" on"," wł."):tr(" off"," wył."));
+  if(mainPages[i]==WaterWidth)return String(names[i])+" "+widthName(widthIndex);
+  if(mainPages[i]==StepMenu)return String(names[i])+" "+stepLabel();
+  return names[i];
+}
 
 static void portal() {
   wifi=false;
@@ -682,6 +844,10 @@ static int count() {
     case Filters: return widths();
     case Settings: return sizeof(mainPages)/sizeof(Page);
     case Tuning: return 5;
+    case Calibrate:return 8;
+    case CalSave:return 2;
+    case WaterWidth:return radio.canBurstIQ()?IqWater::choices:7;
+    case StepMenu:return stepOptions().count;
     case SystemMenu: return 6;
     case Hardware: return 10;
     case SqEdit: return 2;
@@ -719,8 +885,15 @@ static String label(int i) {
     case Confirm: return !i ? tr("Cancel","Anuluj") : deleting ? tr("Delete","Usuń") : tr("Replace","Zastąp");
     case Rename: return i==38 ? String("<") : i==39 ? String("OK") : i==36 ? String("_") : String(alphabet[i]);
     case Settings: return mainName(i);
+    case WaterWidth:return widthName(i);
+    case StepMenu:return stepName(i);
+    case Calibrate:{
+      const char *buttons[]={"-1 Hz","+1 Hz","-10 Hz","+10 Hz","-100 Hz","+100 Hz","0 Hz",tr("Save...","Zapisz...")};
+      return buttons[i];
+    }
+    case CalSave:return i?tr("Confirm","Potwierdź"):tr("Cancel","Anuluj");
     case Tuning:
-      if(i==4) return tr("Spectrum","Widmo");
+      if(i==4)return tr("Freq. offset","Korekta Hz");
       if(!i) return tr("Frequency","Częstotliwość");
       if(i==1) return String(tr("Step ","Krok "))+stepLabel();
       if(i==2) return second ? "VFO B > A" : "VFO A > B";
@@ -956,14 +1129,63 @@ static void choose(int i) {
       } else if (editName.length()<8) editName+=alphabet[i];
       return;
     case Settings:
-      if(mainPages[i]==Memories) showMem(0);
+      if(mainPages[i]==WaterToggle){
+        if(!water && !hasWaterIQ())return;
+        if(water){setWater(false);return;}
+        if(!setWater(true)){notice=tr("Low memory","Brak pamięci");noticeAt=millis();open(Home);return;}
+        open(Home);return;
+      }
+      if(mainPages[i]==Scope){
+        if(!tunerLost && available()){open(Scope);zoom=0;beginSweep();}
+      }
+      else if(mainPages[i]==ThemeToggle)hardwareChange(0);
+      else if(mainPages[i]==WaterWidth){open(WaterWidth);focus=widthIndex<unsigned(count())?widthIndex:0;}
+      else if(mainPages[i]==StepMenu){open(StepMenu);focus=stepIndex();}
+      else if(mainPages[i]==Memories) showMem(0);
       else open(mainPages[i]);
       return;
+    case Calibrate:{
+      if(millis()-trimOpened<400)return;
+      static const int delta[]={-1,1,-10,10,-100,100};
+      if(i<6)trimDraft=constrain(trimDraft+delta[i],-1000,1000);
+      else if(i==6)trimDraft=0;
+      else if(trimDraft!=radio.frequencyTrim[trimBand]){open(CalSave);trimOpened=millis();}
+      else back();
+      return;
+    }
+    case CalSave:{
+      if(!i){back();return;}
+      if(millis()-trimOpened<500)return;
+      Preferences prefs;
+      bool saved=prefs.begin("deepena",false);
+      if(saved){
+        saved=prefs.putInt(trimBand?"trim-vhf":"trim-hf",trimDraft)==sizeof(int);
+        prefs.end();
+      }
+      if(!saved){notice=tr("Save failed","Błąd zapisu");noticeAt=millis();open(Home);return;}
+      radio.frequencyTrim[trimBand]=trimDraft;
+      if(!tunerLost && band>BAND_GAP && trimBand==int(band==BAND_AIR) && (SSBActive() || Demod()==DEMOD_SAM))RetuneAM();
+      open(Tuning);focus=4;
+      return;
+    }
     case Tuning:
-      if(i==4) {if(!tunerLost && available()) {open(Scope);zoom=0;beginSweep();} return;}
+      if(i==4){
+        trimBand=band==BAND_AIR;
+        trimDraft=radio.frequencyTrim[trimBand];
+        trimOpened=millis();
+        open(Calibrate);
+        return;
+      }
+      if(i==1){open(StepMenu);focus=stepIndex();return;}
       if(i==0) { entry(-1); return; }
       if(i==3) { adjustReceiver(4); return; }
-      command(i==1?"step":"vfo",0);
+      command("vfo",0);
+      return;
+    case WaterWidth:
+      if(command("iqWidth",i))back();
+      return;
+    case StepMenu:
+      if(command("stepSet",i))back();
       return;
     case Decoders:
       if(i<4) adjustReceiver(i);
@@ -1128,7 +1350,9 @@ static void touch(int x,int y) {
   }
   if(page==Scope) {
     if(y>=201) scopeAction(x/80+1);
-    else if(!sweepActive) cursor=constrain((x-9)/2,0,150);
+    else if(y>=166)windowAt(span.at(x<160?span.last/6:span.last-span.last/6),span.at(x<160?span.last/6:span.last-span.last/6),true);
+    else if(y<28)scopeAction(5);
+    else cursor=constrain(((x-9)*span.last+150)/300,0,span.last);
   } else if(page==Spots) {
     if(y>=202 && x>=100 && x<220) back();
     else focus=constrain(focus+(x<160?1:-1),0,max(0,int(FT::count)-3));
@@ -1145,8 +1369,16 @@ static void touch(int x,int y) {
     if(x<65) tab(0); else if(x<130) command("vfo",0); else if(x<250) open(ClockMenu); else open(Network);
   } else if(y<94) entry(-1);
   else if(y<130) {
-    if(x<85) tab(1); else if(x<215) tab(2); else command("step",0);
+    if(x<85) tab(1); else if(x<215) tab(2); else {open(StepMenu);focus=stepIndex();}
   } else if (band<BAND_GAP && x>=117 && y>=153 && y<176) open(RdsStats);
+  else if(y>=153 && hasWaterIQ() && !tunerLost){
+    static uint32_t previousTap;
+    if(previousTap && millis()-previousTap<300)return;
+    previousTap=millis();
+    notice="";
+    if(!setWater(!water)){notice=tr("Low memory","Brak pamięci");noticeAt=millis();}
+    repaint=true;
+  }
   else open(Audio);
 }
 
@@ -1170,6 +1402,7 @@ void poll() {
           ReadButton(BWBUTTON)==LOW ? 3 : Physical::cfg.knob && ReadButton(ROTARY_BUTTON)==LOW ? 4 : 0;
   if(Physical::cfg.swap && (key==1 || key==3)) key=4-key;
   if (XDRGTKUSB || XDRGTKTCP) {
+    if(sweepActive)finishSweep();
     if (page!=Home) open(Home);
     press.held=0;
     render();
@@ -1181,12 +1414,12 @@ void poll() {
   if ((key || clicks) && seek) seek=false;
   const int released=press.held;
   switch (press.poll(key,millis(),page==Home,band<BAND_GAP)) {
-    case ButtonAction::Step: command("step",0); break;
+    case ButtonAction::Step: open(StepMenu);focus=stepIndex(); break;
     case ButtonAction::Settings: open(Settings); break;
     case ButtonAction::Stats: open(RdsStats); break;
     case ButtonAction::Log:logStation();break;
     case ButtonAction::Tap:
-      if(page==Scope) scopeAction(released==2 && millis()-press.started>=800?4:released);
+      if(page==Scope) scopeAction(millis()-press.started>=800 && released>=2?(released==3?5:4):released);
       else if(page==Home) tab(released-1);
       else if(page==Help || page==RdsStats || page==Spots || page==SqEdit) back();
       else if(released==1) choose(count());
@@ -1198,13 +1431,11 @@ void poll() {
   if(clicks) {
     if(page==Help) focus=((focus-clicks)%4+4)%4;
     else if(page==SqEdit) adjustSQ(-clicks);
-    else if(page==Scope) {if(!sweepActive) cursor=constrain(cursor-clicks,0,150);}
+    else if(page==Scope) {panScope(-clicks);}
     else if(page==Spots) focus=constrain(focus+clicks,0,max(0,int(FT::count)-3));
     else if(page==RdsStats) turnStats(-clicks);
     else if(page==Home) {
-      for(int n=min(abs(clicks),12); n>0; --n) {
-        if(clicks<0) TuneUp(); else TuneDown();
-      }
+      moveDial(-clicks);
       tunedNow();
     } else {
       int n=count()+1;
@@ -1213,7 +1444,11 @@ void poll() {
   }
   if(keypadpresent && millis()-keypadpolltimer>=25) {
     keypadpolltimer=millis();
+    // The keypad shares Wire with FA81. Keep both of its transactions
+    // together, after the sampler has restored the normal clock.
+    Tuner_Lock();
     int num=GetNum();
+    Tuner_Unlock();
     if(num>=0 && page!=Scope) entry(num);
   }
   if(Physical::cfg.touch && touch_detect) {
@@ -1381,6 +1616,20 @@ static uint16_t spotColor(int kind) {
   if(Physical::cfg.theme==1 || Physical::cfg.theme==3) return dark[kind];
   return colors[kind];
 }
+static void drawWater(int top,int height){
+  uint16_t pixels[320];
+  const uint16_t ramp[]={0x0000,0x000e,0x01bf,0x04bf,0x07ff,0x47f0,0xffe0,0xfc40,0xffff};
+  tft.startWrite();
+  for(int y=0;y<height;y++){
+    auto row=water->history.line(y*Water::H/height);
+    for(int x=0;x<320;x++){
+      int v=row[x*Water::N/320];
+      pixels[x]=Smooth::blend(ramp[(v>>5)+1],ramp[v>>5],(v&31)/2);
+    }
+    tft.pushImage(0,top+y,320,1,pixels);
+  }
+  tft.endWrite();
+}
 void render() {
   static byte previousBand=255;
   if (previousBand!=band) {
@@ -1405,19 +1654,29 @@ void render() {
     field(52,102,204,116,34,tr("Back","Powrót"),bg,teal);
     field(53,222,204,96,34,">",teal,panel);
   } else if(page==Scope) {
-    int idx=sweepActive?min(point,150):cursor;
     int16_t low=0,high=400;
     for(auto v:levels) if(v!=INT16_MIN) {low=min(low,v);high=max(high,v);}
-    String value=levels[idx]==INT16_MIN?String("--"):String(levels[idx]/10.,1);
-    field(0,0,0,320,27,String(sweepActive?tr("Scan ","Skan "):"RF ")+span.at(idx)+" kHz   "+value+" dBuV",teal);
+    String value=levels[cursor]==INT16_MIN?String("--"):String(levels[cursor]/10.,1);
+    field(0,0,0,320,27,String("RF ")+span.at(cursor)+" kHz  "+value+" dBuV"+(passMs?String("  ")+passMs+" ms":String("")),teal);
+    constexpr int height=133;
+    static uint8_t heights[Spectrum::points];
+    static int oldCursor=-1,oldPoint=-1;
+    tft.startWrite();
     for(int i=0;i<=150;i++) {
-      int x=9+i*2,h=levels[i]==INT16_MIN?0:(levels[i]-low)*133/(high-low);
-      if(h<133)tft.fillRect(x,30,2,133-h,i==idx?0xFF40:panel);
-      if(h)tft.fillRect(x,163-h,2,h,i==idx?0xFF40:teal);
+      int bin=(i*span.last+75)/150;
+      int x=9+i*2,h=levels[bin]==INT16_MIN?0:(levels[bin]-low)*height/(high-low);
+      if(!repaint && heights[i]==h && bin!=cursor && bin!=oldCursor && i!=oldPoint)continue;
+      heights[i]=h;
+      if(h<height)tft.fillRect(x,30,2,height-h,bin==cursor?0xFF40:panel);
+      if(h)tft.fillRect(x,30+height-h,2,h,bin==cursor?0xFF40:teal);
     }
-    field(1,0,166,320,30,String(span.first)+"    "+span.step+tr(" kHz/step    "," kHz/krok    ")+span.at(150));
-    const char *buttons[]={tr("Back","Powrót"),tr("Scan","Skanuj"),tr("Span","Zakres"),tr("Tune","Dostrój")};
-    for(int i=0;i<4;i++) field(2+i,2+i*80,201,76,37,buttons[i],sweepActive && i ? 0x7bef:teal,panel);
+    oldCursor=cursor;
+    oldPoint=sweepActive?point*150/span.last:-1;
+    if(sweepActive)tft.fillRect(9+oldPoint*2,30,2,5,ink);
+    tft.endWrite();
+    field(1,0,166,320,30,String("< ")+span.first+"    "+span.step+tr(" kHz/step    "," kHz/krok    ")+span.at(span.last)+" >");
+    const char *buttons[]={tr("Back","Powrót"),sweepActive?tr("Stop","Stop"):tr("Scan","Skanuj"),tr("Span","Zakres"),tr("Tune","Dostrój")};
+    for(int i=0;i<4;i++) field(2+i,2+i*80,201,76,37,buttons[i],teal,panel);
   } else if (page==Spots) {
     focus=min(focus,max(0,int(FT::count)-3));
     field(0,0,0,320,21,FT::status(UI::polish)+"   "+FT::count,teal);
@@ -1435,9 +1694,11 @@ void render() {
     field(53,222,204,96,34,">",teal,panel);
   } else if (page==RdsStats) renderRds();
   else if (page!=Home) {
-    const char *titles[]={"",tr("BAND","PASMO"),tr("MODE","EMISJA"),tr("BW / kHz","FILTR / kHz"),"DEEPENA",tr("AUDIO","DŹWIĘK"),tr("NETWORK","SIEĆ"),tr("FREQUENCY","CZĘSTOTLIWOŚĆ"),tr("DECODERS","DEKODERY"),"",tr("SELECT   /   kHz","WYBIERZ   /   kHz"),tr("MEMORY","PAMIĘĆ"),"","","",tr("CLOCK","ZEGAR"),tr("Reset WWW password?","Usunąć hasło WWW?"),"",tr("TUNING","STROJENIE"),tr("Call","Znak"),tr("Grid","Lokator"),"EiBi",tr("BROADCAST","RADIOFONIA"),"SYSTEM","FT","","",tr("HARDWARE","SPRZĘT"),"","SQ"};
-    static_assert(sizeof(titles)/sizeof(char*)==SqEdit+1,"Menu titles");
+    const char *titles[]={"",tr("BAND","PASMO"),tr("MODE","EMISJA"),tr("BW / kHz","FILTR / kHz"),"DEEPENA",tr("AUDIO","DŹWIĘK"),tr("NETWORK","SIEĆ"),tr("FREQUENCY","CZĘSTOTLIWOŚĆ"),tr("DECODERS","DEKODERY"),"",tr("SELECT   /   kHz","WYBIERZ   /   kHz"),tr("MEMORY","PAMIĘĆ"),"","","",tr("CLOCK","ZEGAR"),tr("Reset WWW password?","Usunąć hasło WWW?"),"",tr("TUNING","STROJENIE"),tr("Call","Znak"),tr("Grid","Lokator"),"EiBi",tr("BROADCAST","RADIOFONIA"),"SYSTEM","FT","","",tr("HARDWARE","SPRZĘT"),"","SQ",tr("Tuning step","Krok strojenia"),tr("I/Q span","Zakres I/Q"),tr("Offset","Korekta"),tr("Save?","Zapisać?")};
+    static_assert(sizeof(titles)/sizeof(char*)==CalSave+1,"Menu titles");
     String title=titles[page];
+    if(page==Calibrate || page==CalSave)
+      title+=String(trimBand?" VHF  ":" LF/MF/HF  ")+(trimDraft>0?"+":"")+trimDraft+" Hz";
     if(page==SqEdit) title=Physical::cfg.source==Physical::Pot?String("POT  ")+sqText():sqText();
     if(page==GuideEdit) title=guideName(guideField);
     if(page==GuideList) title=Guide::message;
@@ -1467,6 +1728,8 @@ void render() {
       bool selected = (page==Bands && i<bandCount && bands[i]==visibleBand(band))
                    || (page==Modes && SelectorMode(i)==(FTActive()?DEMOD_FT:Demod()))
                    || (page==FTMenu && FTActive() && i==activeFTMode())
+                   || (page==WaterWidth && i==widthIndex)
+                   || (page==StepMenu && i==stepIndex())
                    || (page==Filters && BWset==filters().id[i]);
       Cell cell=menuCell(i);
       field(i,cell.x+2,cell.y,cell.w-4,cell.h-3,label(i),
@@ -1511,16 +1774,40 @@ void render() {
     String strength=level>s9 ? String("9+")+(level-s9) : String("S")+constrain((level-s9+54)/6,0,9);
     field(10,190,129,130,24,strength+"  "+level+" dBuV");
     String line=station();
-    if (tunerLost) field(11,2,153,316,22,line,TFT_RED);
-    else if (band<BAND_GAP) {
-      field(11,2,153,115,22,line.length()?line:"PS --",teal);
-      field(18,117,153,105,22,"PI "+piCode(),ink);
-      field(12,222,153,96,22,ptyLabel(true,UI::polish),teal);
-    } else if (!TextShown() && band<=BAND_SW) radioText(153,line.length()?line:String("Deepena  /  SQ5NO"),1);
-    else field(11,2,153,316,22,line.length()?line:"Deepena  /  SQ5NO",FTActive() && FT::count ? spotColor(FT::get(0).kind()) : teal);
     if (millis()-noticeAt>=2000 && notice.length()) notice="";
-    if ((band<BAND_GAP || (band<=BAND_SW && !TextShown())) && !tunerLost) radioText(176,notice.length() ? notice : detail());
-    else field(13,0,176,320,22,notice.length() ? notice : detail());
+    static bool hadWater=false;
+    bool show=waterTone()>=0 && !tunerLost && !notice.length();
+    if(hadWater!=show){repaint=true;tft.fillRect(0,153,320,Water::H,bg);hadWater=show;}
+    if(show){
+      static unsigned lastRow;
+      if(repaint || lastRow!=water->history.serial){
+        drawWater(153,Water::H);
+        if(iqStreamMode()>=0){
+          int half=water->span;
+          int tick=half>=10000?5000:half>=5000?2000:half>=2500?1000:half>=1000?500:half>=500?250:125;
+          if(half)for(int f=0;f<half;f+=tick){
+            int dx=f*160/half;
+            tft.fillRect(160+dx,153,1,f?3:6,TFT_WHITE);
+            if(f)tft.fillRect(160-dx,153,1,3,TFT_WHITE);
+          }
+          if(half && water->iq.alias){
+            int x=constrain(160+water->iq.aliasHz*160/half,3,316);
+            tft.fillRect(x-3,153,7,4,TFT_RED);
+          }
+        }
+        lastRow=water->history.serial;
+      }
+    }else{
+      if (tunerLost) field(11,2,153,316,22,line,TFT_RED);
+      else if (band<BAND_GAP) {
+        field(11,2,153,115,22,line.length()?line:"PS --",teal);
+        field(18,117,153,105,22,"PI "+piCode(),ink);
+        field(12,222,153,96,22,ptyLabel(true,UI::polish),teal);
+      } else if (!TextShown() && band<=BAND_SW) radioText(153,line.length()?line:String("Deepena  /  SQ5NO"),1);
+      else field(11,2,153,316,22,line.length()?line:"Deepena  /  SQ5NO",FTActive() && FT::count ? spotColor(FT::get(0).kind()) : teal);
+      if ((band<BAND_GAP || (band<=BAND_SW && !TextShown())) && !tunerLost) radioText(176,notice.length() ? notice : detail());
+      else field(13,0,176,320,22,notice.length() ? notice : detail());
+    }
     const char *tabs[]={tr("BAND","PASMO"),tr("MODE","EMISJA"),FTActive()?tr("SPOTS","SPOTY"):tr("BW","FILTR"),"MENU"};
     for(int i=0;i<4;i++) field(14+i,2+i*80,201,76,37,tabs[i],i==1 && band<BAND_GAP ? 0x7BEF : teal,panel);
   }

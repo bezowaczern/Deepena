@@ -1,5 +1,6 @@
 #include "ft.h"
 #include "ft_pacing.h"
+#include "iq_water.h"
 #include "console.h"
 extern byte BWset;
 extern bool CWActive();
@@ -65,9 +66,18 @@ static volatile bool sampling=false;
 static TaskHandle_t sampler=nullptr;
 static portMUX_TYPE samplerLock=portMUX_INITIALIZER_UNLOCKED;
 static uint16_t audioCell;
+// Single producer, single consumer. Only hand off complete contiguous
+// windows. A second buffer overlaps acquisition and display work.
+static_assert(IqProbe::burstCount>=IqWater::n,"stream window capacity");
+static IqProbe::Sample frame[2][IqProbe::burstCount];
+static IqProbe::Result frameResult[2];
+static bool wideIQ,verifyIQ,haltIQ,burstIQ;
+static unsigned dspRate[2];
+static unsigned frameNumber,consumed;
 static void pauseSampler() {
   portENTER_CRITICAL(&samplerLock);
   sampling=false;
+  wideIQ=false;
   audioCell=0;
   ++generation;
   portEXIT_CRITICAL(&samplerLock);
@@ -87,10 +97,12 @@ static void Sampler(void *) {
     bool running=sampling;
     uint32_t epoch=generation;
     uint16_t cell=audioCell;
+    bool stream=wideIQ,burst=burstIQ,full=haltIQ || frameNumber-consumed>=2,verify=verifyIQ;
+    unsigned ordinal=frameNumber;
     portEXIT_CRITICAL(&samplerLock);
     if (!running) {
       vTaskDelay(pdMS_TO_TICKS(20));
-      if (++idle < 100) continue;                                   // 2 s without a decoder: the task goes, with its stack of 2 kB
+      if (++idle < 100) continue;                                   // 2 s without a decoder: the task goes, with its task stack
       bool leave = false;
       portENTER_CRITICAL(&samplerLock);
       if (!sampling) {
@@ -102,6 +114,24 @@ static void Sampler(void *) {
       continue;
     }
     idle = 0;
+    if(stream){
+      if(full){vTaskDelay(1);continue;}
+      // Short validation windows at a second cadence expose aliases.
+      // Keep the 1 MHz bus clock constant for both.
+      unsigned fs=0;
+      auto result=burst?radio.burstIQ(frame[ordinal%2],verify,fs):radio.iqWindow(frame[ordinal%2],verify,(ordinal%2)?IqWater::extraUs:0);
+      portENTER_CRITICAL(&samplerLock);
+      if(sampling && wideIQ && epoch==generation){
+        frameResult[ordinal%2]=result;
+        dspRate[ordinal%2]=fs;
+        verifyIQ=result!=IqProbe::OK;
+        ++frameNumber;
+        haltIQ=result==IqProbe::Restore || result==IqProbe::Unsupported;
+      }
+      portEXIT_CRITICAL(&samplerLock);
+      vTaskDelay(pdMS_TO_TICKS(result==IqProbe::OK?4:100));
+      continue;
+    }
     uint16_t i, q = 0;
     uint32_t t;
     bool ok;
@@ -191,7 +221,16 @@ void CWDecode() {
   static bool haveBefore;
   static unsigned long stepAt = 0;
 
-  if (!TextShown() || seek || tunerLost || Console::sweeping()) {
+  const int tone=Console::waterTone();
+  // Sharing the existing decoder stream must not restart an FT frame.
+  const int streamMode=Console::iqStreamMode();
+  const bool stream=streamMode>=0;
+  const int extraTone=TextShown()?-1:tone;
+  static int lastStream=-1;
+  static unsigned lastSpan=0;
+  const unsigned span=Console::panoramaHz();
+  static int lastTone=-1;
+  if ((!TextShown() && tone<0) || seek || tunerLost || Console::sweeping()) {
     if(active) {pauseSampler(); FT::stop(); active=false;}
     if (samples && !sampler) {                                     // The task has gone: FM needs the memory for Wi-Fi and RDS2
       free(samples);
@@ -212,7 +251,11 @@ void CWDecode() {
   byte now = FTActive() ? 4+activeFTMode() : RTTYActive() ? 2 : PSKActive() ? 3 : 1;
   static byte lastFormat;
   byte format=now==2 ? rttyMode*2+rttyReverse : 0;
-  if (!active || mode != now || lastDial!=dial || lastWidth!=BWset || lastFormat!=format) {
+  if (!active || lastSpan!=span || lastStream!=streamMode || lastTone!=extraTone || mode != now || lastDial!=dial || lastWidth!=BWset || lastFormat!=format) {
+    lastStream=streamMode;
+    lastSpan=span;
+    lastTone=extraTone;
+    if(tone>=0)Console::resetWater(true);
     lastFormat=format;
     lastWidth=BWset;
     pauseSampler(); FT::stop();
@@ -232,14 +275,20 @@ void CWDecode() {
     stepAt = ms;
     if (mode>=4) {
       if (!FT::start(dial)) { pauseSampler(); return; }
-    } else if (!radio.setToneStep(mode == 2 ? RTTY_CENTER : mode == 3 ? PSK_TONE : radio.cwPitch)) return;   // No filter in this patch
-    if (!samples) samples = (ToneSample *)calloc(CW_SAMPLES, sizeof(ToneSample));
-    if (!samples) return;
+    } else if (!stream && tone!=0 && !radio.setToneStep(tone>0?tone:mode == 2 ? RTTY_CENTER : mode == 3 ? PSK_TONE : radio.cwPitch)) return;   // No filter in this patch
+    if (!stream && !samples) samples = (ToneSample *)calloc(CW_SAMPLES, sizeof(ToneSample));
+    if (!stream && !samples) return;
     uint16_t nextCell=mode>=4?radio.ssbAudioCell():0;
     portENTER_CRITICAL(&samplerLock);
     if(!sampling || audioCell!=nextCell) {
       ++generation;
       audioCell=nextCell;
+      wideIQ=stream;
+      burstIQ=streamMode>=256;
+      haltIQ=false;
+      consumed=0;
+      verifyIQ=true;
+      frameNumber=0;
       queue.clear();
       haveBefore=false;
       readErrors=rateCount=rateHz=0;
@@ -248,14 +297,31 @@ void CWDecode() {
     const bool start = !sampler;
     if (start) sampler = (TaskHandle_t)1;                           // Taken, until the real handle is there
     portEXIT_CRITICAL(&samplerLock);
-    if (start && xTaskCreatePinnedToCore(Sampler, "tone", 2048, nullptr, 2, &sampler, 0) != pdPASS) {
+    if (start && xTaskCreatePinnedToCore(Sampler, "tone", 3072, nullptr, 2, &sampler, 0) != pdPASS) {
       sampler = nullptr;
       sampling = false;
+      if(stream)Console::iqFailed();
       return;
     }
   }
   if (!sampling) return;
 
+  if(stream){
+    portENTER_CRITICAL(&samplerLock);
+    bool ready=consumed!=frameNumber;
+    unsigned slot=consumed%2;
+    auto result=frameResult[slot];
+    unsigned fs=dspRate[slot];
+    portEXIT_CRITICAL(&samplerLock);
+    if(ready){
+      Console::iqFrame(frame[slot],result,slot!=0,fs);
+      if(Console::iqStreamMode()<0){pauseSampler();return;}
+      portENTER_CRITICAL(&samplerLock);
+      ++consumed;
+      portEXIT_CRITICAL(&samplerLock);
+    }
+    return;
+  }
   bool mirrored=radio.toneMirrored();
   for(unsigned n=0;n<CW_SAMPLES;++n) {
     ToneSample s;
@@ -263,11 +329,12 @@ void CWDecode() {
     bool available=queue.pop<CW_SAMPLES>(samples,s);
     portEXIT_CRITICAL(&samplerLock);
     if(!available) break;
+    if(tone>=0 && mode<4) Console::waterSample(s,mirrored);
     if(mode>=4) FT::sample(s.t,s.i);
     else if(!haveBefore || s.t==before.t) {before=s;haveBefore=true;continue;}
     else if (mode == 2) rttySample(s, before, mirrored, rttyReverse);
     else if (mode == 3) pskSample(s, before);
-    else for (int id=0;id<(BWset==1?1:BWset==5?5:3);id++) cwSample(s,before,mirrored,id);
+    else if(CWActive()) for (int id=0;id<(BWset==1?1:BWset==5?5:3);id++) cwSample(s,before,mirrored,id);
     before=s;
   }
 

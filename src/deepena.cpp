@@ -312,6 +312,44 @@ static void control() {
   sendState(ok ? 200 : 409);
 }
 
+static void probeIQ(){
+  if(!allowed())return;
+  if(!token.length() || webserver.arg("token")!=token){webserver.send(403,"text/plain","Reload");return;}
+  const bool dsp=webserver.arg("dsp")=="1";
+  if(!Console::iqReady(dsp)){webserver.send(409,"text/plain","I/Q unavailable");return;}
+  const bool fast=webserver.arg("fast")=="1";
+  auto *block=new(std::nothrow) IqProbe::Capture;
+  if(!block){webserver.send(503,"text/plain","RAM");return;}
+  const uint32_t dial=Console::dial();
+  unsigned nominal=0;
+  const auto status=dsp?radio.burstIQ(block->data,true,nominal):radio.probeIQ(*block,fast);
+  webserver.sendHeader("Cache-Control","no-store");
+  if(status!=IqProbe::OK){
+    delete block;
+    event("IQ error",int(status));
+    webserver.send(502,"text/plain",IqProbe::reason(status));
+    return;
+  }
+  if(!dsp)event("IQ pairs/s",block->rate());
+  String info;
+  if(!dsp)info=String("V")+block->tef+" / "+(fast?1000:400)+" kHz I2C / "+block->rate()+" S/s / max dt "+block->maxGap+" us";
+  else info=String("V102 DSP / ")+IqProbe::burstCount+" / nominal "+nominal+" S/s";
+  webserver.sendHeader("X-IQ",info);
+  webserver.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  webserver.send(200,"text/csv","dial_hz,t_us,amplitude_u16,phase_u16,i_est,q_est\n");
+  String chunk;
+  chunk.reserve(860);
+  unsigned n=0;
+  for(const auto &v:block->data){
+    if(dsp && n==IqProbe::burstCount)break;
+    chunk+=String(dial)+","+v.us+","+v.amplitude+","+v.phase+","+v.i()+","+v.q()+"\n";
+    if(++n%16==0){webserver.sendContent(chunk);chunk="";}
+  }
+  delete block;
+  if(chunk.length())webserver.sendContent(chunk);
+  webserver.sendContent("");
+}
+
 static void updateSchedule() {
   if(!allowed()) return;
   if(!token.length() || webserver.arg("token")!=token) {webserver.send(403,"text/plain","Reload");return;}
@@ -328,6 +366,7 @@ static void updateSchedule() {
 void routes() {
   sessionRoutes();
   rotateToken();
+  webserver.on("/api/iq",HTTP_POST,probeIQ);
   webserver.on("/api/schedule",HTTP_POST,updateSchedule);
   webserver.on("/logbook", HTTP_GET, [](){ if (panelAccess()) handleRoot(); });
   webserver.on("/downloadCSV", HTTP_GET, [](){ if (allowed()) handleDownloadCSV(); });

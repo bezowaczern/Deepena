@@ -1,0 +1,56 @@
+#pragma once
+#include "audio_fir102.h"
+// V102 HF only. The original init sequence P[961..1003] writes the
+// 40 constants at X[16e3..170a]. Restore these from the original image
+// on the host. Leave both neighbouring initializer sequences in place.
+#define AW(i,a,b,c) {i,{uint8_t((a)>>8),uint8_t(a),uint8_t((b)>>8),uint8_t(b),uint8_t((c)>>8),uint8_t(c)}}
+// Two taps per iteration. r8/r9 walk the same 36 delay cells, reading
+// before overwriting. r10 walks coefficients. r3 carries the next sample.
+// Same r7 decrement/branch and MAC pipeline as polarPatch102[385..397].
+#define FIR_PAIR(i) \
+ AW(i,  0xf000,0x0022,0xf000), /* r2 = *coef++ */ \
+ AW(i+1,0xf000,0x0001,0xf000), /* r1 = *read++ */ \
+ AW(i+2,0xa0d1,0x1013,0xf000), /* acc += r3*r2, *write++ = r3 */ \
+ AW(i+3,0xf000,0x0022,0xf000), \
+ AW(i+4,0xf000,0x0003,0xf000), \
+ AW(i+5,0xa051,0x1011,0xf000), \
+ AW(i+6,0x9fff,0x7000,0xf000), \
+ AW(i+7,0xf000,0x7000,0x97f8)
+static const PatchWord audioPatch102[]={
+ // Preserve both tone outputs and the CW narrow path. Dispatch on the
+ // same flags as the old conditional return following word 108.
+ AW(109,0xf000,0x30e6,0xf000),
+ AW(110,0xf000,0x3bc4,0xd580), // not CW -> 964
+ AW(111,0xf000,0x3bc2,0xd080),
+ AW(961,0xf000,0x3bec,0xd080), // startup -> 1004
+ AW(962,0xf000,0x0900,0x6004), // displaced CW literal
+ AW(963,0xf000,0x3870,0xd080), // -> 112
+ AW(964,0xf000,0x0dee,0x6008),
+ AW(965,0xf000,0x7000,0xf000),
+ AW(966,0xf000,0x2007,0xf000),
+ AW(967,0xf000,0x04ff,0x6008),
+ AW(968,0x9fff,0x7000,0xf000),
+ AW(969,0xf000,0x7000,0xd409), // return unless enabled
+ AW(970,0xf000,0x2003,0xf000), // original detector audio
+ AW(971,0xf000,0x0db4,0x6008),
+ AW(972,0xf000,0x0db4,0x6009),
+ AW(973,0xf000,0x0dd9,0x600a),
+ AW(974,0x83b6,0x0009,0x6007),
+ AW(975,0xa1b0,0x7000,0xf000),
+ FIR_PAIR(976),
+ AW(984,0xf000,0x1d61,0x600a),
+ AW(985,0xf000,0x0009,0x6007),
+ FIR_PAIR(986),
+ AW(994,0xf000,0x04ff,0x6008),
+ AW(995,0xa805,0x04f6,0x6009),
+ AW(996,0xf000,0x07f8,0x600a),
+ AW(997,0xf000,0x3005,0xf000), // filtered audio only
+ AW(998,0xf000,0x0ded,0x6008),
+ AW(999,0xf000,0x0001,0x6007),
+ AW(1000,0xf000,0x7000,0xf000),
+ AW(1001,0xf000,0x3007,0xf000),
+ AW(1002,0xf000,0x04ff,0x6008),
+ AW(1003,0xf000,0x7000,0xd008)
+};
+#undef FIR_PAIR
+#undef AW

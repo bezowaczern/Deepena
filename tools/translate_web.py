@@ -2,7 +2,13 @@
 from pathlib import Path
 import re
 root = Path(__file__).resolve().parents[1] / 'src'
-pairs = """Brak połączenia Wi-Fi|Wi-Fi offline
+pairs = """Zakres I/Q|I/Q span
+Wodospad I/Q|I/Q waterfall
+Wyłącz wodospad|Turn waterfall off
+Włącz wodospad I/Q|Turn I/Q waterfall on
+USB / LSB · 256 odczytów I²C. DSP V102 · 152 par w USB, LSB lub SAM. Czasy DSP są nominalne. AUTO do 17 kHz. FIR podaje granicę pasma audio. FIR FAIL oznacza powrót do zwykłego filtra.|USB / LSB · 256 I²C reads. V102 DSP · 152 pairs in USB, LSB or SAM. DSP timestamps are nominal. AUTO up to 17 kHz. FIR shows the audio cutoff. FIR FAIL restores the normal IF.
+Pobierz CSV|Download CSV
+Brak połączenia Wi-Fi|Wi-Fi offline
 Niepełne dane EiBi|Incomplete EiBi data
 Niepełne dane Aoki|Incomplete Aoki data
 Błąd zmiany nazwy pliku|Could not rename the file

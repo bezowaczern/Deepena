@@ -1,5 +1,7 @@
 #include <algorithm>
 #include "clock_rules.h"
+#include "if_filters.h"
+#include "audio_fir102.h"
 #include "voice_nr.h"
 #include "dial.h"
 #include "TEF668X.h"
@@ -350,9 +352,11 @@ static void UsePatch(byte variant, bool fm = false) {
   appliedCutoff=-1;  // The new tuner patch loses the audio settings.
   voiceNoise.reset();
   if (patchShared && !fm && (patchVariant & PATCH_AIR) == (variant & PATCH_AIR)) {
+    Tuner_Lock();
     Tuner_Patch_Mode(tunerVersion, variant);
     if (!(variant & PATCH_SSB)) devTEF_Radio_Set_Highcut_Min_AM(0, 7000);                         // Was the bandwidth of SSB
     patchVariant = variant;
+    Tuner_Unlock();
     SendSoftmuteAM();
     tunedAM = 0;
     return;
@@ -590,7 +594,8 @@ void TEF6686::SetFreqFine(unsigned int frequency, byte hundredths) {
   }
   if (mode == DEMOD_LSB) tuned = (station - 2000 - half + 999) / 1000 * 1000;
   if (!air) tuned = constrain(tuned, 5000L, FREQ_SW_END * 1000L);
-  long shift = tuned + half - station;
+  // Shift only the detector reference, leaving the VFO and IF centre intact.
+  long shift = tuned + half - station - (mode==DEMOD_NFM ? 0 : frequencyTrim[air]);
   if (tunedAM == 0 && mode != DEMOD_NFM) Tuner_Write_Memory(tunerVersion == 102 ? 0x07F3 : 0x17BF, 0);     // No lowest level for the gain control yet
   mirrored = air || tuned >= RF_SPLIT * 1000L;
   if (mirrored) shift = -shift;
@@ -746,7 +751,31 @@ void TEF6686::setAMBandw(uint16_t bandwidth) {
   setAMFilter(bandwidth <= 3 ? 1 : bandwidth == 4 ? 2 : bandwidth <= 6 ? 3 : 4);
 }
 
-// Instantaneous detector output of the V102 / V205 SSB patch (no FIFO).
+extern IqProbe::Result Tuner_BurstIQ(IqProbe::Sample *,bool,unsigned &);
+bool TEF6686::canBurstIQ(){
+  return tunerVersion==102 && patchShared && (patchVariant & PATCH_SSB) && !(patchVariant & PATCH_AIR);
+}
+IqProbe::Result TEF6686::burstIQ(IqProbe::Sample *out,bool validate,unsigned &rate){
+  Tuner_Lock();
+  auto result=canBurstIQ()?Tuner_BurstIQ(out,validate,rate):IqProbe::Unsupported;
+  Tuner_Unlock();
+  return result;
+}
+// Individual detector samples for close zoom and diagnostics.
+extern IqProbe::Result Tuner_StreamIQ(byte,IqProbe::Sample *,bool,unsigned);
+IqProbe::Result TEF6686::iqWindow(IqProbe::Sample *out,bool validate,unsigned extra){
+  Tuner_Lock();
+  auto result=patchShared && (patchVariant & PATCH_SSB)
+    ?Tuner_StreamIQ(tunerVersion,out,validate,extra):IqProbe::Unsupported;
+  Tuner_Unlock();
+  return result;
+}
+
+IqProbe::Result TEF6686::probeIQ(IqProbe::Capture &block,bool fast){
+  if(!patchShared || !(patchVariant & PATCH_SSB))return IqProbe::Unsupported;
+  return Tuner_ProbeIQ(tunerVersion,block,fast);
+}
+
 uint16_t TEF6686::ssbAudioCell() { return tunerVersion == 102 ? 0x04FF : 0x0518; }
 
 // Combine IF selectivity and audio highcut. 4 retains the original wide
@@ -756,10 +785,26 @@ static void audioCutoff(int hz) {
   devTEF_Radio_Set_Highcut_Min_AM(hz?1:0,hz?hz:7000);
   appliedCutoff=hz;
 }
-void TEF6686::setSSBBandw(byte choice) {
+void TEF6686::setSSBBandw(byte choice, unsigned panoramaHz, byte samFilter) {
   static const uint16_t limit[] = {1350, 1650, 2200};                                           // 6 dB down at 1.5, 2.1 and 2.7 kHz
-  setAMFilter(choice == 1 || choice == 6 ? 5 : choice == 2 ? 7 : 1);
+  byte filter=samFilter?samFilter:(choice == 1 || choice == 6 ? 5 : choice == 2 ? 7 : 1);
   int nextCutoff=choice==5?2450:choice==6?cwPitch+250:choice>=1 && choice<=3?limit[choice-1]:0;
+  // Only widen the common IF after the independent audio FIR has
+  // reported completion. NR can still request additional highcut.
+  byte wide=IFSelect::panorama(filter,amFilterWidth(filter)*100u,panoramaHz);
+  audioFirHz=0;
+  if(canBurstIQ()){
+    int edge=wide==filter?0:Audio102::edge(choice,samFilter?amFilterWidth(samFilter):0);
+    if(!edge)setAMFilter(filter);
+    if(!Tuner_Audio_Filter(edge)){
+      audioFirHz=-1;
+      setAMFilter(filter);
+    }else if(edge){
+      audioFirHz=edge;
+      nextCutoff=0;
+      setAMFilter(wide);
+    }
+  }else setAMFilter(filter);
   if(nextCutoff!=baseCutoff) {
     baseCutoff=nextCutoff;
     voiceNoise.reset();
